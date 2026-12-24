@@ -3,7 +3,7 @@
 import io
 import json
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -30,7 +30,7 @@ DAILY = "Takeout/Fit/Daily activity metrics/Daily activity metrics.csv"
 
 
 def _nanos(text):
-    return str(int(datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp()) * 10**9)
+    return str(int(datetime.fromisoformat(text).timestamp()) * 10**9)
 
 
 def _sample(start, end, value):

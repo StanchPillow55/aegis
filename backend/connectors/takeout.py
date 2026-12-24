@@ -15,7 +15,7 @@ import io
 import json
 import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -129,7 +129,7 @@ def _read_json(name: str, raw: bytes, metric: str) -> dict[str, dict[str, Any]]:
             continue
         if metric == "distance":
             value /= 1000
-        day = datetime.fromtimestamp(when, tz=timezone.utc).date().isoformat()
+        day = datetime.fromtimestamp(when).date().isoformat()  # local day
         samples.setdefault(day, []).append(value)
     out: dict[str, dict[str, Any]] = {}
     for day, values in samples.items():
