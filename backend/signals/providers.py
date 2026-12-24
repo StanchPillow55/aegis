@@ -17,8 +17,11 @@ from backend.scorers.sleep import score as score_sleep
 from backend.signals.computed import (
     score_activity_volume,
     score_body_composition,
+    score_environmental_exposure,
+    score_mobility,
     score_recovery,
     score_running_pace,
+    score_strength,
 )
 from backend.signals.protocol import SignalContext, SignalResult
 
@@ -42,6 +45,9 @@ PROVIDER_KEYWORDS: dict[str, set[str]] = {
     "running_pace": _keywords("run", "pace", "mile", "km", "conditioning", "jog"),
     "hydration": _keywords("hydrat", "water", "thirst"),
     "recovery": _keywords("recover", "hrv", "sore", "soreness", "fatigue", "sleep debt"),
+    "strength": _keywords("strength", "squat", "deadlift", "bench", "press", "1rm"),
+    "mobility": _keywords("mobility", "stretch", "flexib", "yoga", "range of motion"),
+    "environmental_exposure": _keywords("air quality", "aqi", "smoke", "heat", "outdoor"),
     "activity_volume": _keywords("steps", "active minutes", "walk", "activity"),
 }
 
@@ -169,6 +175,18 @@ def _body_fn(ctx: SignalContext) -> dict:
     return score_body_composition(metrics=(ctx.extras or {}).get("metrics"))
 
 
+def _strength_fn(ctx: SignalContext) -> dict:
+    return score_strength(ctx.intake, recent_text=ctx.recent_text)
+
+
+def _mobility_fn(ctx: SignalContext) -> dict:
+    return score_mobility(recent_text=ctx.recent_text)
+
+
+def _environment_fn(ctx: SignalContext) -> dict:
+    return score_environmental_exposure(metrics=(ctx.extras or {}).get("metrics"))
+
+
 def _activity_fn(ctx: SignalContext) -> dict:
     return score_activity_volume(metrics=(ctx.extras or {}).get("metrics"))
 
@@ -192,5 +210,10 @@ def default_providers() -> list:
         ContextScorerProvider(id="body_composition", label="Body composition", fn=_body_fn),
         ContextScorerProvider(id="running_pace", label="Running pace", fn=_pace_fn),
         ContextScorerProvider(id="recovery", label="Recovery", fn=_recovery_fn),
+        ContextScorerProvider(id="strength", label="Strength", fn=_strength_fn),
+        ContextScorerProvider(id="mobility", label="Mobility", fn=_mobility_fn),
+        ContextScorerProvider(
+            id="environmental_exposure", label="Environmental exposure", fn=_environment_fn
+        ),
         ContextScorerProvider(id="activity_volume", label="Activity volume", fn=_activity_fn),
     ]

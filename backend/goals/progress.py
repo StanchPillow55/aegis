@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import date, timedelta
 from typing import Any, Literal
 
 from backend.charts import ChartSeries, ChartSpec
@@ -76,6 +77,20 @@ def _milestones(graph: GoalGraphStore | None, metric: str) -> list[dict[str, Any
                 "due_date": t.due_date,
             }
         )
+    return out
+
+
+def _missing_days(days: list[Any]) -> list[str]:
+    """Calendar days without a reading, between the first and last one."""
+    have = {d for d in days if isinstance(d, str)}
+    if len(have) < 2:
+        return []
+    day, last = date.fromisoformat(min(have)), date.fromisoformat(max(have))
+    out = []
+    while day < last and len(out) < 366:
+        if day.isoformat() not in have:
+            out.append(day.isoformat())
+        day += timedelta(days=1)
     return out
 
 
@@ -171,6 +186,12 @@ def build_progress_view(
         "provenance": provenance,
         "missing": missing,
         "trend": trend,
+        "average": (
+            round(sum(p["y"] for p in series_points) / len(series_points), 2)
+            if series_points
+            else None
+        ),
+        "missing_days": _missing_days([p["x"] for p in series_points]),
         "goal_bands": bands,
         "language": {
             "observation": "Chart points are stored metric observations with provenance.",

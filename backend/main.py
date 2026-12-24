@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from backend.alerts import AlertEngine, AlertRule
 from backend.backup import build_backup_zip, restore_backup_zip
-from backend.charts import build_metric_trend, validate_chart_spec
+from backend.charts import build_comparison, build_metric_trend, validate_chart_spec
 from backend.chat import ChatService, ChatStore, ChatTurnRequest, vision_status
 from backend.config import get_settings
 from backend.connectors import fitbit_oauth
@@ -25,8 +25,10 @@ from backend.environment import fetch_environment
 from backend.geo import GeoConsentStore
 from backend.goals import (
     GoalCreate,
+    GoalDirection,
     GoalGraphStore,
     GoalStore,
+    GoalType,
     GraphGoalCreate,
     GraphGoalStatus,
     GraphTaskCreate,
@@ -58,6 +60,7 @@ from backend.providers.memory import LocalMemoryProvider
 from backend.providers.speech import LocalSpeechProvider
 from backend.providers.tracing import init_tracing, start_span
 from backend.reasoner import compose_directive
+from backend.security import guard, open_session
 from backend.signals import build_context, signals_payload
 from backend.sync import BackgroundSyncLoop, SourceRegistry, SyncConfig
 from backend.tools import HealthQueryTools
@@ -66,12 +69,7 @@ from backend.tools.dates import parse_date_range
 FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend"
 
 app = FastAPI(title="aegis", version="0.7.1")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.middleware("http")(guard)
 
 _tracer = init_tracing()
 _llm = LocalLLMProvider()
@@ -92,6 +90,7 @@ _tools = HealthQueryTools(
     sync=_sync,
     memory=_memory,
     chat_store=_chat_store,
+    graph=_goal_graph,
 )
 _chat = ChatService(tools=_tools, store=_chat_store)
 _graph_tools = GoalGraphTools(
@@ -167,6 +166,18 @@ def health_check() -> dict:
             "last_tick_at": bg.get("last_tick_at"),
         },
     }
+
+
+class SessionBody(BaseModel):
+    token: str
+
+
+@app.post("/api/session")
+def api_session(body: SessionBody, request: Request, response: Response) -> dict:
+    """Exchange AEGIS_API_TOKEN for a session cookie."""
+    if not open_session(request, response, body.token):
+        raise HTTPException(status_code=401, detail="Wrong token, or none is configured.")
+    return {"ok": True}
 
 
 @app.post("/api/intake", response_model=IntakeResult)
@@ -432,8 +443,9 @@ def api_manual_metric(body: ManualMetricIn) -> dict:
 
 @app.post("/api/ingest/fixture")
 def api_ingest_fixture() -> dict:
+    """Load the sample data on request (demo)."""
     result = _metrics.ingest_fixture()
-    _sync.sync_one("fixture", force=True)
+    _sync.record_import("fixture", result.get("written", 0), "Sample data loaded")
     return result
 
 
@@ -520,6 +532,16 @@ def api_fitbit_callback(code: str, redirect_uri: str | None = None) -> dict:
     return result
 
 
+def _finish_google_sign_in(source: str, code: str, state: str, error: str) -> Response:
+    if error:
+        raise HTTPException(status_code=400, detail=f"Google sign-in was not completed: {error}")
+    result = google_oauth.exchange_code(source, code, state)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("detail") or "OAuth failed")
+    _sync.set_enabled("calendar" if source == google_oauth.SOURCE_CALENDAR else source, True)
+    return RedirectResponse("/#settings", status_code=303)
+
+
 @app.get("/api/google/calendar/status")
 def api_google_calendar_status() -> dict:
     return google_oauth.status(google_oauth.SOURCE_CALENDAR)
@@ -538,13 +560,8 @@ def api_google_calendar_auth() -> dict:
 
 
 @app.get("/api/google/calendar/callback")
-def api_google_calendar_callback(code: str, redirect_uri: str | None = None) -> dict:
-    result = google_oauth.exchange_code(
-        google_oauth.SOURCE_CALENDAR, code, redirect_uri=redirect_uri
-    )
-    if not result.get("ok"):
-        raise HTTPException(status_code=400, detail=result.get("detail") or "OAuth failed")
-    return result
+def api_google_calendar_callback(code: str = "", state: str = "", error: str = "") -> Response:
+    return _finish_google_sign_in(google_oauth.SOURCE_CALENDAR, code, state, error)
 
 
 @app.post("/api/google/calendar/revoke")
@@ -576,13 +593,8 @@ def api_google_health_auth() -> dict:
 
 
 @app.get("/api/google/health/callback")
-def api_google_health_callback(code: str, redirect_uri: str | None = None) -> dict:
-    result = google_oauth.exchange_code(
-        google_oauth.SOURCE_HEALTH, code, redirect_uri=redirect_uri
-    )
-    if not result.get("ok"):
-        raise HTTPException(status_code=400, detail=result.get("detail") or "OAuth failed")
-    return result
+def api_google_health_callback(code: str = "", state: str = "", error: str = "") -> Response:
+    return _finish_google_sign_in(google_oauth.SOURCE_HEALTH, code, state, error)
 
 
 @app.post("/api/google/health/revoke")
@@ -592,8 +604,18 @@ def api_google_health_revoke() -> dict:
 
 @app.post("/api/google/health/pull")
 def api_google_health_pull() -> dict:
-    """Scaffold gate for live Health pull — never fakes metrics without a token."""
-    return google_oauth.health_pull_scaffold()
+    """Read recent days now. Without a sign-in it says so and writes nothing."""
+    result = google_oauth.health_pull(_metrics)
+    if result["ok"]:
+        _sync.record_import("google_health", result["written"], result["detail"])
+    return result
+
+
+def _read_takeout(data: bytes, *, dry_run: bool) -> dict:
+    try:
+        return ingest_takeout_bytes(_metrics, data, dry_run=dry_run)
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="That file is not a readable ZIP") from exc
 
 
 @app.post("/api/takeout/preview")
@@ -605,7 +627,7 @@ async def api_takeout_preview(file: UploadFile = File(...)) -> dict:
     if not data:
         raise HTTPException(status_code=400, detail="Empty upload")
     with start_span("api.takeout.preview", bytes=len(data)):
-        return ingest_takeout_bytes(_metrics, data, dry_run=True)
+        return _read_takeout(data, dry_run=True)
 
 
 @app.post("/api/takeout/zip")
@@ -617,12 +639,9 @@ async def api_takeout_zip(file: UploadFile = File(...)) -> dict:
     if not data:
         raise HTTPException(status_code=400, detail="Empty upload")
     with start_span("api.takeout.zip", bytes=len(data)):
-        result = ingest_takeout_bytes(_metrics, data, dry_run=False)
-        try:
-            _sync.set_enabled("takeout", True)
-            _sync.sync_one("takeout", force=True)
-        except Exception:
-            pass
+        result = _read_takeout(data, dry_run=False)
+        if result["written"]:
+            _sync.record_import("takeout", result["written"], "Takeout ZIP imported")
         return result
 
 
@@ -751,6 +770,8 @@ class GoalGraphUpdateBody(BaseModel):
     timeframe: str | None = None
     success_criteria: str | None = None
     priority: int | None = None
+    direction: GoalDirection | None = None
+    goal_type: GoalType | None = None
     status: GraphGoalStatus | None = None
     parent_goal_id: str | None = None
 
@@ -870,8 +891,15 @@ def api_goal_graph_decide_contribution(contrib_id: str, body: DecideBody) -> dic
 
 @app.post("/api/tools/{tool_name}")
 def api_tool(tool_name: str, body: dict | None = None) -> dict:
-    body = body or {}
-    return _tools.dispatch(tool_name, **body)
+    try:
+        return _tools.dispatch(tool_name, **(body or {}))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/charts/compare")
+def api_chart_compare(metric_a: str, metric_b: str) -> dict:
+    return build_comparison(metric_a, metric_b, metrics=_metrics).model_dump()
 
 
 @app.get("/api/charts/{metric}")
@@ -950,7 +978,7 @@ def api_progress_create_task(metric: str, body: ChartTaskBody | None = None) -> 
 def api_validate_chart(body: dict) -> dict:
     try:
         return validate_chart_spec(body).model_dump()
-    except Exception as exc:
+    except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -974,6 +1002,22 @@ def api_geo_consent(body: GeoConsentBody) -> dict:
 def api_environment() -> dict:
     """Live Open-Meteo when reachable; otherwise labeled offline/disabled."""
     return fetch_environment()
+
+
+class Coordinates(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+@app.post("/api/environment")
+def api_environment_here(body: Coordinates) -> dict:
+    """Weather for the device's location, only while the user has opted in.
+
+    A POST body, because a query string would put coordinates in the access log.
+    """
+    if not _geo_consent.status()["enabled"]:
+        raise HTTPException(status_code=403, detail="Location is switched off in Settings.")
+    return fetch_environment(lat=body.lat, lon=body.lon)
 
 
 @app.post("/api/chat", response_model=None)

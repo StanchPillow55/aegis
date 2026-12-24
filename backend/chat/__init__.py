@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib import request
 
 from pydantic import BaseModel, Field
 
+from backend.chat.answers import answer_question, critical_notice, find_metric, reword
 from backend.chat.store import ChatStore, StoredMessage
 from backend.health.schema import SAFETY_DISCLAIMER
 from backend.tools import HealthQueryTools
@@ -46,18 +49,6 @@ class ChatTurnResponse(BaseModel):
     )
 
 
-_METRIC_HINTS = {
-    "sleep": "sleep_hours",
-    "steps": "steps",
-    "heart": "resting_hr",
-    "hr": "resting_hr",
-    "weight": "weight_kg",
-    "spo2": "spo2",
-    "hrv": "hrv",
-    "calories": "calories",
-    "distance": "distance",
-}
-
 _SYNC_TRIGGER_RE = re.compile(
     r"\b("
     r"sync\s+(now|everything|all|sources?|data)|"
@@ -77,37 +68,95 @@ def is_sync_trigger(text: str) -> bool:
     return bool(_SYNC_TRIGGER_RE.search(t))
 
 
+def _ollama(path: str, payload: dict[str, Any] | None = None, *, timeout: float) -> dict[str, Any]:
+    from backend.config import get_settings
+
+    req = request.Request(
+        f"{get_settings().ollama_base_url.rstrip('/')}{path}",
+        data=json.dumps(payload).encode() if payload is not None else None,
+        headers={"Content-Type": "application/json"},
+    )
+    with request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def vision_status() -> dict[str, Any]:
     """Honest local vision readiness (Ollama llava optional)."""
-    import json
-    from urllib import error, request
-
     try:
-        req = request.Request("http://127.0.0.1:11434/api/tags", method="GET")
-        with request.urlopen(req, timeout=1.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        names = [m.get("name", "") for m in data.get("models") or []]
-        llava = [n for n in names if "llava" in n.lower()]
-        if llava:
-            return {
-                "available": True,
-                "mode": "ollama_llava",
-                "models": llava,
-                "detail": "Local llava model detected.",
-            }
-        return {
-            "available": False,
-            "mode": "disabled",
-            "models": names[:8],
-            "detail": "Ollama running but no llava model; vision disabled.",
-        }
-    except (error.URLError, error.HTTPError, TimeoutError, OSError, ValueError):
+        data = _ollama("/api/tags", timeout=1.5)
+    except (OSError, ValueError):
         return {
             "available": False,
             "mode": "disabled",
             "models": [],
             "detail": "Vision disabled — Ollama/llava not available.",
         }
+    names = [m.get("name", "") for m in data.get("models") or []]
+    llava = [n for n in names if "llava" in n.lower()]
+    if llava:
+        return {
+            "available": True,
+            "mode": "ollama_llava",
+            "models": llava,
+            "detail": "Local llava model detected.",
+        }
+    return {
+        "available": False,
+        "mode": "disabled",
+        "models": names[:8],
+        "detail": "Ollama running but no llava model; vision disabled.",
+    }
+
+
+MAX_IMAGE_CHARS = 14_000_000  # about 10 MB before base64
+MAX_THUMB_CHARS = 60_000
+
+
+def look_at_image(message: str, attachments: list[dict[str, Any]]) -> dict[str, Any]:
+    """Describe the first attached image with local llava, or say why not."""
+    status = vision_status()
+    out = {
+        "processed": False,
+        "attachment_count": len(attachments),
+        "available": status["available"],
+        "detail": status["detail"],
+        "description": None,
+    }
+    if not status["available"]:
+        return out
+    header, _, image = str(attachments[0].get("data_url") or "").partition(",")
+    if not header.startswith("data:image/") or not image:
+        return {**out, "detail": "The message carried no readable image."}
+    if len(image) > MAX_IMAGE_CHARS:
+        return {**out, "detail": "The image is larger than 10 MB."}
+    prompt = (
+        "Describe what this image shows in at most three sentences. "
+        f"Do not diagnose or give advice. The user asked: {message}"
+    )
+    try:
+        reply = _ollama(
+            "/api/generate",
+            {"model": status["models"][0], "prompt": prompt, "images": [image], "stream": False},
+            timeout=60,
+        )
+    except (OSError, ValueError) as exc:
+        return {**out, "detail": f"Local vision failed: {type(exc).__name__}"}
+    text = str(reply.get("response") or "").strip()
+    if not text:
+        return {**out, "detail": "The vision model returned nothing."}
+    return {**out, "processed": True, "description": text, "detail": "Read by local llava."}
+
+
+def _for_storage(attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the name and a small thumbnail; the full image is not saved."""
+    kept = []
+    for a in attachments:
+        item = {k: str(a[k])[:200] for k in ("name", "mime") if a.get(k)}
+        thumb = str(a.get("thumb") or "")
+        if thumb.startswith("data:image/jpeg;base64,") and len(thumb) <= MAX_THUMB_CHARS:
+            item["thumb"] = thumb
+        kept.append(item)
+    return kept
 
 
 def _stored_to_chat(msg: StoredMessage) -> ChatMessage:
@@ -147,7 +196,7 @@ class ChatService:
             session_id=session_id,
             role="user",
             content=req.message,
-            attachments=list(req.attachments or []),
+            attachments=_for_storage(req.attachments),
         )
 
         tool_results: list[dict[str, Any]] = []
@@ -155,13 +204,14 @@ class ChatService:
         chart_hints: list[str] = []
         lower = req.message.lower()
 
-        metric = None
-        for hint, name in _METRIC_HINTS.items():
-            if hint in lower:
-                metric = name
-                break
+        metric = find_metric(req.message)
+        syncing = is_sync_trigger(req.message)
+        answer = None if syncing else answer_question(req.message, self.tools)
+        if answer:
+            tool_results += answer.tool_results
+            citations += answer.citations
 
-        if is_sync_trigger(req.message):
+        if syncing:
             channel = "voice" if (req.screen_context or {}).get("input") == "voice" else "chat"
             out = self.tools.trigger_sync(channel=channel)
             tool_results.append({"tool": "trigger_sync", "result": out})
@@ -218,18 +268,8 @@ class ChatService:
 
         vision = None
         if req.attachments:
-            vision = vision_status()
-            tool_results.append(
-                {
-                    "tool": "vision",
-                    "result": {
-                        "processed": False,
-                        "detail": vision.get("detail"),
-                        "attachment_count": len(req.attachments),
-                        "available": vision.get("available"),
-                    },
-                }
-            )
+            vision = look_at_image(req.message, req.attachments)
+            tool_results.append({"tool": "vision", "result": vision})
 
         reply = self._compose_reply(
             req.message,
@@ -237,6 +277,7 @@ class ChatService:
             citations=citations,
             screen_context=req.screen_context,
             vision=vision,
+            answer=reword(req.message, answer.text) if answer else None,
         )
         goal_metrics = []
         try:
@@ -247,6 +288,10 @@ class ChatService:
         except Exception:
             pass
         reply = apply_guardrails(reply, goal_metrics)
+        # Added after the wording guardrails: a critical alert is never softened.
+        critical = critical_notice(self.tools.active_alerts()["alerts"])
+        if critical:
+            reply = f"{critical} {reply}"
 
         self.store.append_message(
             session_id=session_id,
@@ -277,8 +322,9 @@ class ChatService:
         citations: list[dict[str, Any]],
         screen_context: dict[str, Any] | None,
         vision: dict[str, Any] | None,
+        answer: str | None = None,
     ) -> str:
-        parts: list[str] = []
+        parts: list[str] = [answer] if answer else []
         if screen_context:
             from backend.context.screen import parse_screen_context, screen_context_summary
 
@@ -306,7 +352,7 @@ class ChatService:
                     parts.append(f"(Context: viewing {panel}.)")
 
         metric_hit = next((t for t in tool_results if t.get("tool") == "latest"), None)
-        if metric_hit:
+        if metric_hit and not answer:
             r = metric_hit["result"]
             if r.get("value") is None:
                 parts.append(
@@ -326,12 +372,12 @@ class ChatService:
             parts.append(f"Active alerts: {n}.")
 
         goals = next((t for t in tool_results if t.get("tool") == "goal_progress"), None)
-        if goals:
+        if goals and not answer:
             gs = goals["result"].get("goals") or []
             parts.append(f"Tracked goals: {len(gs)}.")
 
         freshness = next((t for t in tool_results if t.get("tool") == "source_freshness"), None)
-        if freshness:
+        if freshness and not answer:
             stale = [s for s in freshness["result"].get("sources") or [] if s.get("stale")]
             if stale:
                 parts.append(
@@ -349,10 +395,11 @@ class ChatService:
                 f"On-demand sync via {channel}: {ok}/{len(results)} source(s) succeeded."
             )
 
-        if vision and not vision.get("available") and any(
-            t.get("tool") == "vision" for t in tool_results
-        ):
-            parts.append(f"Image note: {vision.get('detail')}")
+        if vision:
+            if vision["processed"]:
+                parts.append(f"The image, as read by the local vision model: {vision['description']}")
+            else:
+                parts.append(f"I did not read the image: {vision['detail']}")
 
         if not parts:
             if citations:
@@ -366,7 +413,7 @@ class ChatService:
                     "Answers use local store data with source citations when available."
                 )
 
-        if citations:
+        if citations and not answer:
             cited = []
             for c in citations[:3]:
                 if c.get("metric"):

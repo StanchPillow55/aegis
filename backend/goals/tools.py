@@ -36,6 +36,9 @@ MUTATE_PREVIEW_TOOLS = frozenset(
         "propose_create_task",
         "propose_create_goal",
         "propose_rewrite_goal",
+        "propose_update_task",
+        "propose_complete_task",
+        "propose_archive",
         "confirm_suggestion",
     }
 )
@@ -139,8 +142,8 @@ class GoalGraphTools:
         )
         return {
             "metric": metric,
-            "period_a": {"horizon": horizon_a, "count": a["chart"]["range"].get("count"), "trend": a["trend"]},
-            "period_b": {"horizon": horizon_b, "count": b["chart"]["range"].get("count"), "trend": b["trend"]},
+            "period_a": {"horizon": horizon_a, "count": a["chart"]["range"].get("count"), "trend": a["trend"], "avg": a["average"]},
+            "period_b": {"horizon": horizon_b, "count": b["chart"]["range"].get("count"), "trend": b["trend"], "avg": b["average"]},
             "kind": "derived_comparison",
         }
 
@@ -230,6 +233,66 @@ class GoalGraphTools:
             "applied": False,
             "suggestion": sug.model_dump(),
         }
+
+    def _propose(self, kind: SuggestionKind, title: str, reason: str, **fields: Any) -> dict[str, Any]:
+        sug = self.graph.propose_suggestion(
+            SuggestionCreate(
+                kind=kind,
+                title=title,
+                reason=reason,
+                evidence=[f"tool:{kind.value}"],
+                assumptions=["Nothing changes until approved."],
+                confidence="medium",
+                **fields,
+            )
+        )
+        return {"mode": "mutate_preview", "applied": False, "suggestion": sug.model_dump()}
+
+    def propose_update_task(
+        self, *, task_id: str, reason: str = "Task change proposed via chat", **changes: Any
+    ) -> dict[str, Any]:
+        task = self.graph.get_task(task_id)
+        unknown = set(changes) - {"title", "description", "status", "priority", "due_date"}
+        if unknown or not changes:
+            raise ValueError("Give at least one of title, description, status, priority, due_date")
+        return self._propose(
+            SuggestionKind.UPDATE_TASK,
+            f"Update task: {task.title}",
+            reason,
+            affected_goal_id=task.goal_id,
+            affected_task_id=task_id,
+            payload=changes,
+        )
+
+    def propose_complete_task(
+        self, *, task_id: str, reason: str = "Completion proposed via chat"
+    ) -> dict[str, Any]:
+        task = self.graph.get_task(task_id)
+        return self._propose(
+            SuggestionKind.COMPLETE_TASK,
+            f"Mark done: {task.title}",
+            reason,
+            affected_goal_id=task.goal_id,
+            affected_task_id=task_id,
+        )
+
+    def propose_archive(
+        self,
+        *,
+        goal_id: str | None = None,
+        task_id: str | None = None,
+        reason: str = "Archive proposed via chat",
+    ) -> dict[str, Any]:
+        if bool(goal_id) == bool(task_id):
+            raise ValueError("Give either goal_id or task_id")
+        entity = self.graph.get_task(task_id) if task_id else self.graph.get_goal(goal_id)
+        return self._propose(
+            SuggestionKind.ARCHIVE,
+            f"Archive: {entity.title}",
+            reason,
+            affected_goal_id=goal_id,
+            affected_task_id=task_id,
+        )
 
     def confirm_suggestion(
         self, *, suggestion_id: str, decision: str = "approved", user_confirmed: bool = False

@@ -7,11 +7,11 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from backend.health.store import HealthMetricsStore
+from backend.health.store import HealthMetricsStore, MetricPoint
 
 
 DEFAULT_THRESHOLDS = {
@@ -34,10 +34,10 @@ DEFAULT_THRESHOLDS = {
 
 class AlertRule(BaseModel):
     rule_id: str
-    metric: str
-    op: str
+    metric: str = Field(min_length=1)
+    op: Literal[">", "<", "pct_above_baseline", "pct_below_baseline"]
     value: float
-    severity: str = "warning"
+    severity: Literal["info", "warning", "critical"] = "warning"
     enabled: bool = True
     custom: bool = False
 
@@ -51,8 +51,16 @@ class AlertEvent(BaseModel):
     severity: str
     timestamp: float
     source: str | None = None
+    observed_day: str | None = None
     caveat: str = "Observation only — not a diagnosis."
     active: bool = True
+
+
+def _caveat(point: MetricPoint) -> str:
+    notes = [f"Data quality: {point.provenance.quality.value}."]
+    if time.time() - point.observed_at > 24 * 3600:
+        notes.append("Reading is more than 24 hours old.")
+    return " ".join(["Observation only — not a diagnosis.", *notes])
 
 
 class AlertEngine:
@@ -162,9 +170,13 @@ class AlertEngine:
             latest = self.metrics.latest(rule.metric)
             if latest is None:
                 continue
-            if not self._triggered(rule, latest.value):
+            # Daily summaries carry the day's extremes; a high/low rule means those.
+            value = latest.value
+            if rule.op in {">", "<"}:
+                value = float(latest.meta.get("max" if rule.op == ">" else "min", value))
+            if not self._triggered(rule, value):
                 continue
-            fp = f"{rule.rule_id}:{latest.value}:{latest.day or int(latest.observed_at)}"
+            fp = f"{rule.rule_id}:{value}:{latest.day or int(latest.observed_at)}"
             with self._connect() as conn:
                 existing = conn.execute(
                     "SELECT payload_json FROM alert_events WHERE fingerprint = ? AND active = 1",
@@ -176,11 +188,13 @@ class AlertEngine:
                 alert_id=uuid.uuid4().hex[:12],
                 rule_id=rule.rule_id,
                 metric=rule.metric,
-                value=latest.value,
+                value=value,
                 threshold=rule.value,
                 severity=rule.severity,
                 timestamp=time.time(),
-                source=(latest.provenance.source.value if latest.provenance else None),
+                source=latest.provenance.source.value,
+                observed_day=latest.day,
+                caveat=_caveat(latest),
             )
             with self._connect() as conn:
                 conn.execute(

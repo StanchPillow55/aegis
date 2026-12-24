@@ -761,12 +761,14 @@ class GoalGraphStore:
         if not row:
             raise KeyError(suggestion_id)
         before = Suggestion.model_validate_json(row["payload_json"])
+        if before.decision not in {SuggestionDecision.PENDING, SuggestionDecision.DEFERRED}:
+            raise ValueError(f"Suggestion was already {before.decision.value}")
         updates: dict[str, Any] = {
             "decision": decision,
             "decided_at": time.time(),
         }
         if edited_payload is not None:
-            updates["payload"] = edited_payload
+            updates["payload"] = {**before.payload, **edited_payload}
             if decision == SuggestionDecision.APPROVED:
                 updates["decision"] = SuggestionDecision.EDITED
         after = before.model_copy(update=updates)
@@ -795,6 +797,9 @@ class GoalGraphStore:
                     GraphGoalCreate(
                         title=str(after.payload.get("title") or after.title),
                         metric=after.payload.get("metric"),
+                        target=after.payload.get("target"),
+                        unit=after.payload.get("unit"),
+                        direction=after.payload.get("direction"),
                         description=str(after.payload.get("description") or after.reason),
                         user_approved=True,
                     )
@@ -803,6 +808,15 @@ class GoalGraphStore:
                 title = after.payload.get("title")
                 if title:
                     self.update_goal(after.affected_goal_id, title=str(title))
+            elif after.kind == SuggestionKind.UPDATE_TASK and after.affected_task_id:
+                self.update_task(after.affected_task_id, **after.payload)
+            elif after.kind == SuggestionKind.COMPLETE_TASK and after.affected_task_id:
+                self.update_task(after.affected_task_id, status=TaskStatus.COMPLETED)
+            elif after.kind == SuggestionKind.ARCHIVE:
+                if after.affected_task_id:
+                    self.update_task(after.affected_task_id, status=TaskStatus.CANCELED)
+                elif after.affected_goal_id:
+                    self.update_goal(after.affected_goal_id, status=GraphGoalStatus.ABANDONED)
         self._audit(
             entity_type="suggestion",
             entity_id=suggestion_id,

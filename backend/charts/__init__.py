@@ -52,6 +52,18 @@ def validate_chart_spec(data: dict[str, Any]) -> ChartSpec:
     return ChartSpec.model_validate(data)
 
 
+def build_comparison(metric_a: str, metric_b: str, *, metrics: HealthMetricsStore) -> ChartSpec:
+    """Two metrics over the same dates. Each series keeps its own scale."""
+    series = [build_metric_trend(m, metrics=metrics).series[0] for m in (metric_a, metric_b)]
+    return ChartSpec(
+        type="comparison",
+        title=f"{metric_a} and {metric_b}",
+        series=series,
+        missing=[s.label for s in series if not s.points],
+        source_note="Each line has its own scale. Moving together does not show a cause.",
+    )
+
+
 def build_metric_trend(metric: str, metrics: HealthMetricsStore | None = None, goals: GoalStore | None = None) -> ChartSpec:
     store = metrics or HealthMetricsStore()
     gstore = goals or GoalStore(metrics=store)

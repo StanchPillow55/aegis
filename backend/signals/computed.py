@@ -183,3 +183,66 @@ def score_activity_volume(*, metrics: dict[str, Any] | None = None) -> dict[str,
         "factors": {"steps": steps, "active_minutes": active, "reported": True},
         "rationale": f"Activity volume signal {value}/100 from imported metrics.",
     }
+
+
+_SETS_RE = re.compile(
+    r"(\d{1,2})\s*x\s*(\d{1,3})(?:\s*(?:@|at)\s*(\d+(?:\.\d+)?)\s*(kg|lbs?)?)?", re.I
+)
+
+
+def score_strength(intake: IntakeResult, *, recent_text: str = "") -> dict[str, Any]:
+    """Volume as written in the entry ("5x5 @ 100kg"). Reported, not graded."""
+    sets = [
+        {"sets": int(s), "reps": int(r), "load": float(load) if load else None, "unit": unit or None}
+        for s, r, load, unit in _SETS_RE.findall(_blob(intake, recent_text))
+    ]
+    if not sets:
+        return {
+            "score": None,
+            "factors": {"reported": False},
+            "rationale": "No sets and reps in this entry (write them as 5x5 @ 100kg).",
+        }
+    reps = sum(s["sets"] * s["reps"] for s in sets)
+    return {
+        "score": None,
+        "factors": {"reported": True, "lifts": sets, "total_reps": reps},
+        "rationale": f"{reps} reps logged. Shown as volume; there is no basis to grade it yet.",
+    }
+
+
+_MOBILITY_RE = re.compile(
+    r"(\d{1,3})\s*(?:min|minutes?)\s+(?:of\s+)?(?:\w+\s+)?(?:mobility|stretch\w*|yoga)", re.I
+)
+
+
+def score_mobility(*, recent_text: str = "") -> dict[str, Any]:
+    """Mobility minutes the user wrote down. Reported, not graded."""
+    minutes = sum(int(m) for m in _MOBILITY_RE.findall(recent_text or ""))
+    if not minutes:
+        return {
+            "score": None,
+            "factors": {"reported": False},
+            "rationale": "No mobility minutes in this entry.",
+        }
+    return {
+        "score": None,
+        "factors": {"reported": True, "minutes": minutes},
+        "rationale": f"{minutes} minutes of mobility work logged.",
+    }
+
+
+def score_environmental_exposure(*, metrics: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Outdoor air quality from the last weather sync (100 = US AQI of 0)."""
+    aqi = (metrics or {}).get("us_aqi")
+    if aqi is None:
+        return {
+            "score": None,
+            "factors": {"reported": False},
+            "rationale": "No air-quality reading. Enable the weather source and sync.",
+        }
+    value = _clamp(int(round(100 - float(aqi) / 2)))
+    return {
+        "score": value,
+        "factors": {"us_aqi": aqi, "outdoor_temp_c": (metrics or {}).get("outdoor_temp_c")},
+        "rationale": f"US AQI {aqi:g} at the last weather sync.",
+    }
