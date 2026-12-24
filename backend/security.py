@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -34,6 +35,14 @@ def _hostname(netloc: str) -> str:
         return (urlsplit(f"//{netloc}").hostname or "").lower()
     except ValueError:
         return ""
+
+
+def _remote_peer(request: Request) -> bool:
+    """True when the connection itself comes from another machine."""
+    try:
+        return not ipaddress.ip_address(request.client.host if request.client else "").is_loopback
+    except ValueError:  # no network address, e.g. a Unix socket
+        return False
 
 
 def _session_value(token: str) -> str:
@@ -74,7 +83,8 @@ async def guard(request: Request, call_next) -> Response:
 
     path = request.url.path
     if path.startswith("/api/") and path != "/api/session" and path not in _STATE_CHECKED:
-        if not local and not token:
+        # The Host header is chosen by the sender, so also check the connection.
+        if not token and (not local or _remote_peer(request)):
             return _deny(403, "Set AEGIS_API_TOKEN before using Aegis from another device.")
         if token and not _authorized(request, token):
             return _deny(401, "Access token required.")

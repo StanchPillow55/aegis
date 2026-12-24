@@ -75,3 +75,11 @@ def test_token_also_applies_on_loopback(configure):
 
 def test_no_session_when_no_token_is_configured():
     assert TestClient(app).post("/api/session", json={"token": ""}).status_code == 401
+
+
+def test_a_faked_local_host_header_does_not_let_another_machine_in():
+    remote = TestClient(app, base_url="http://localhost", client=("192.168.1.50", 5000))
+    assert remote.get("/api/sources").status_code == 403
+    for peer in ("127.0.0.1", "::1"):
+        near = TestClient(app, base_url="http://localhost", client=(peer, 5000))
+        assert near.get("/api/sources").status_code == 200
