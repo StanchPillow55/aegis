@@ -4,21 +4,29 @@ Cloud provider keys are optional leftovers from the hackathon track. The
 runtime defaults to Ollama + SQLite + OpenTelemetry and never requires paid APIs.
 """
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
+from dotenv import load_dotenv
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_DIR = ROOT / "data"
 
+# Connectors read their credentials from the process environment, so a value in
+# .env has to be exported there too. Real environment variables win.
+_USE_DOTENV = os.environ.get("AEGIS_SKIP_DOTENV") != "1"
+if _USE_DOTENV:
+    load_dotenv(ROOT / ".env", override=False)
+
 
 class Settings(BaseSettings):
     """Typed application configuration (env / `.env`)."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=ROOT / ".env" if _USE_DOTENV else None,
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -32,6 +40,10 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "llama3.2"
     ollama_timeout_s: float = 8.0
+
+    # --- Access from another device (see docs/TAILSCALE.md) ---
+    aegis_api_token: str = ""
+    aegis_allowed_hosts: str = ""  # comma-separated, e.g. mymac.tailnet.ts.net
 
     # --- Local memory ---
     memory_db_path: Path | None = None  # default: {data_dir}/aegis_memory.sqlite3

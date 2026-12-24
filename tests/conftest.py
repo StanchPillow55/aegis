@@ -11,6 +11,7 @@ import tempfile
 
 _DATA = tempfile.mkdtemp(prefix="aegis-tests-")
 
+os.environ["AEGIS_SKIP_DOTENV"] = "1"  # never read a developer's .env
 os.environ["DATA_DIR"] = _DATA
 os.environ["MEMORY_DB_PATH"] = os.path.join(_DATA, "aegis_memory.sqlite3")
 os.environ["AEGIS_WEATHER"] = "offline"
@@ -31,8 +32,13 @@ for _name in (
 ):
     os.environ.pop(_name, None)
 
-# Never read a developer's .env while testing.
-from backend.config import Settings, get_settings  # noqa: E402
+# The API only answers to loopback host names, so test clients must use one.
+import fastapi.testclient  # noqa: E402
 
-Settings.model_config["env_file"] = None
-get_settings.cache_clear()
+
+class _LoopbackClient(fastapi.testclient.TestClient):
+    def __init__(self, app, base_url: str = "http://127.0.0.1:8000", **kwargs):
+        super().__init__(app, base_url=base_url, **kwargs)
+
+
+fastapi.testclient.TestClient = _LoopbackClient
