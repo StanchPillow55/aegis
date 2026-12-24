@@ -104,6 +104,8 @@ class BackgroundSyncLoop:
             sid = status.source_id.value
             if cfg.sources and sid in cfg.sources and not cfg.sources[sid]:
                 continue
+            if status.source_id == SourceId.FIXTURE and not self.registry.demo_data_wanted():
+                continue
             out.append(status.source_id)
         return out
 

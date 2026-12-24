@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
 import json
 import sqlite3
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +50,8 @@ class FitindexManualIn(BaseModel):
     body_fat_pct: float | None = None
     day: str | None = None
     notes: str | None = None
+    # further rows of a CSV export; the fields above describe the newest one
+    earlier_rows: list[dict[str, Any]] = Field(default_factory=list)
     # review gate: client must set confirmed=true after user edits
     confirmed: bool = False
 
@@ -165,7 +171,7 @@ class HealthMetricsStore:
             row = conn.execute(
                 """
                 SELECT * FROM metric_points WHERE metric = ?
-                ORDER BY observed_at DESC LIMIT 1
+                ORDER BY observed_at DESC, recorded_at DESC LIMIT 1
                 """,
                 (metric,),
             ).fetchone()
@@ -181,6 +187,8 @@ class HealthMetricsStore:
             "resting_hr",
             "hrv",
             "sleep_minutes",
+            "us_aqi",
+            "outdoor_temp_c",
         ]
         out: dict[str, float] = {}
         for m in wanted:
@@ -197,6 +205,7 @@ class HealthMetricsStore:
         end: float | None = None,
         limit: int = 500,
     ) -> list[MetricPoint]:
+        """Most recent ``limit`` points in the window, oldest first."""
         limit = max(1, min(limit, 5000))
         clauses = ["metric = ?"]
         params: list[Any] = [metric]
@@ -208,9 +217,10 @@ class HealthMetricsStore:
             params.append(end)
         params.append(limit)
         sql = (
-            "SELECT * FROM metric_points WHERE "
+            "SELECT * FROM (SELECT * FROM metric_points WHERE "
             + " AND ".join(clauses)
-            + " ORDER BY observed_at ASC LIMIT ?"
+            + " ORDER BY observed_at DESC, recorded_at DESC LIMIT ?)"
+            + " ORDER BY observed_at ASC, recorded_at ASC"
         )
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
@@ -219,6 +229,34 @@ class HealthMetricsStore:
     def count(self) -> int:
         with self._connect() as conn:
             return int(conn.execute("SELECT COUNT(*) AS n FROM metric_points").fetchone()["n"])
+
+    def has_non_fixture_data(self) -> bool:
+        """True once the user has any data that did not come from the demo bundle."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM metric_points "
+                "WHERE json_extract(provenance_json, '$.extractor') NOT LIKE '%fixture%' LIMIT 1"
+            ).fetchone()
+        return row is not None
+
+    def count_by_extractor(self, pattern: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM metric_points "
+                "WHERE json_extract(provenance_json, '$.extractor') LIKE ?",
+                (pattern,),
+            ).fetchone()
+        return int(row["n"])
+
+    def delete_by_extractor(self, extractor: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM metric_points "
+                "WHERE json_extract(provenance_json, '$.extractor') = ?",
+                (extractor,),
+            )
+            conn.commit()
+        return cur.rowcount
 
     def _row(self, row: sqlite3.Row) -> MetricPoint:
         return MetricPoint(
@@ -257,6 +295,7 @@ class HealthMetricsStore:
                     observed_at=observed,
                     provenance=prov.model_copy(update={"observed_at": observed}),
                     meta={"activity": False},
+                    point_id=stable_point_id("fixture", metric, day or p["value"]),
                 )
                 written += 1
         for act in bundle.get("activities") or []:
@@ -269,6 +308,7 @@ class HealthMetricsStore:
                 observed_at=observed,
                 provenance=prov.model_copy(update={"observed_at": observed}),
                 meta={"name": act.get("name"), "activity": True},
+                point_id=stable_point_id("fixture", "activity_minutes", day, act.get("name")),
             )
             written += 1
         return {"written": written, "metrics": self.list_metrics(), "total": self.count()}
@@ -324,59 +364,95 @@ class HealthMetricsStore:
             raise KeyError(draft_id)
         data = json.loads(row["payload_json"])
         if edits is not None:
-            data.update({k: v for k, v in edits.model_dump().items() if v is not None or k == "confirmed"})
+            data.update(
+                {
+                    k: v
+                    for k, v in edits.model_dump(exclude_unset=True).items()
+                    if v is not None or k == "confirmed"
+                }
+            )
         if not data.get("confirmed") and not (edits and edits.confirmed):
             raise ValueError("User must confirm FITINDEX draft before save (confirmed=true)")
         written: list[str] = []
-        day = data.get("day")
-        observed = _day_to_epoch(day) if day else time.time()
-        prov = Provenance(
-            source=DataSource.FITINDEX,
-            recorded_at=time.time(),
-            observed_at=observed,
-            quality=DataQuality.HIGH,
-            extractor="manual_review",
-            notes=data.get("notes"),
-        )
-        if data.get("weight_kg") is not None:
-            self.upsert_point(
-                metric="weight_kg",
-                value=float(data["weight_kg"]),
-                day=day,
+        for i, row_data in enumerate([data, *(data.get("earlier_rows") or [])]):
+            day = row_data.get("day")
+            observed = _day_to_epoch(day) if day else time.time()
+            prov = Provenance(
+                source=DataSource.FITINDEX,
+                recorded_at=time.time(),
                 observed_at=observed,
-                provenance=prov,
+                quality=DataQuality.HIGH,
+                extractor="manual_review",
+                notes=data.get("notes"),
             )
-            written.append("weight_kg")
-        if data.get("body_fat_pct") is not None:
-            self.upsert_point(
-                metric="body_fat_pct",
-                value=float(data["body_fat_pct"]),
-                day=day,
-                observed_at=observed,
-                provenance=prov,
-            )
-            written.append("body_fat_pct")
+            for metric in ("weight_kg", "body_fat_pct"):
+                if row_data.get(metric) is None:
+                    continue
+                self.upsert_point(
+                    metric=metric,
+                    value=float(row_data[metric]),
+                    day=day,
+                    observed_at=observed,
+                    provenance=prov,
+                    point_id=stable_point_id("fitindex", metric, day) if day else None,
+                )
+                if metric not in written:
+                    written.append(metric)
         with self._connect() as conn:
             conn.execute("DELETE FROM fitindex_drafts WHERE draft_id = ?", (draft_id,))
             conn.commit()
         return {"draft_id": draft_id, "written": written}
 
     def ingest_fitindex_csv(self, text: str) -> FitindexReview:
-        """Parse simple CSV (header weight_kg,body_fat_pct,day) into a review draft."""
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        if not lines:
-            raise ValueError("Empty CSV")
-        header = [h.strip().lower() for h in lines[0].split(",")]
-        row = [c.strip() for c in lines[1].split(",")]
-        mapping = dict(zip(header, row))
-        body = FitindexManualIn(
-            weight_kg=float(mapping["weight_kg"]) if mapping.get("weight_kg") else None,
-            body_fat_pct=float(mapping["body_fat_pct"]) if mapping.get("body_fat_pct") else None,
-            day=mapping.get("day") or None,
-            notes="csv_upload",
-            confirmed=False,
+        """Parse a FITINDEX export (or weight_kg,body_fat_pct,day) into a review draft.
+
+        Every row is kept: the newest is editable, the rest are listed for review.
+        """
+        rows: list[dict[str, Any]] = []
+        for raw in csv.DictReader(io.StringIO(text.strip())):
+            row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items() if k}
+            weight = _csv_float(row, "weight_kg", "weight(kg)", "weight (kg)")
+            if weight is None:
+                pounds = _csv_float(row, "weight(lb)", "weight (lb)", "weight_lb")
+                weight = round(pounds * 0.45359237, 2) if pounds is not None else None
+            fat = _csv_float(row, "body_fat_pct", "body fat(%)", "body fat (%)")
+            if weight is None and fat is None:
+                continue
+            day = next((row[k] for k in ("day", "date", "time") if row.get(k)), None)
+            rows.append(
+                {"weight_kg": weight, "body_fat_pct": fat, "day": _iso_day(day) if day else None}
+            )
+        if not rows:
+            raise ValueError("No weight or body-fat rows found in CSV")
+        rows.sort(key=lambda r: r["day"] or "9999", reverse=True)
+        return self.fitindex_propose(
+            FitindexManualIn(**rows[0], notes="csv_upload", earlier_rows=rows[1:])
         )
-        return self.fitindex_propose(body)
+
+
+def _csv_float(row: dict[str, str], *names: str) -> float | None:
+    for name in names:
+        value = row.get(name)
+        if value and value != "--":
+            try:
+                return float(value.replace(",", ""))
+            except ValueError as exc:
+                raise ValueError(f"Not a number in column {name!r}: {value!r}") from exc
+    return None
+
+
+def _iso_day(text: str) -> str:
+    for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            continue
+    raise ValueError(f"Unrecognised date in CSV: {text!r}")
+
+
+def stable_point_id(*parts: Any) -> str:
+    """Same source record -> same id, so importing twice does not duplicate it."""
+    return hashlib.sha256("|".join(str(p) for p in parts).encode()).hexdigest()[:24]
 
 
 def _day_to_epoch(day: str) -> float:

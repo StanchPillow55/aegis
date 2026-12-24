@@ -65,7 +65,7 @@ def takeout_config_state() -> dict[str, Any]:
         "live_oauth": False,
         "detail": (
             "Primary offline metric path: upload a Takeout ZIP via preview→confirm. "
-            "Live Google Health API uses separate OAuth scaffold."
+            "The live Google Health API has its own sign-in."
         ),
         "mode": "upload_or_fixture",
         "primary_metric_path": True,

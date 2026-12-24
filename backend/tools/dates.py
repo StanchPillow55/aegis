@@ -2,8 +2,37 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
 from typing import Any
+
+
+_WORDS = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "six": 6, "couple of": 2}
+_SPAN_DAYS = {"day": 1, "week": 7, "month": 30, "year": 365}
+_SPAN_RE = re.compile(
+    r"\b(?:last|past|previous)\s+(?:(\d+|" + "|".join(_WORDS) + r")\s+)?(day|week|month|year)s?\b"
+)
+
+
+def _named_period(text: str, today: date) -> tuple[date, date] | None:
+    """Find a period such as "this month" or "last two weeks" anywhere in the text."""
+    if re.search(r"\byesterday\b", text):
+        return today - timedelta(days=1), today - timedelta(days=1)
+    if re.search(r"\bthis week\b", text):
+        return today - timedelta(days=today.weekday()), today
+    if re.search(r"\bthis month\b", text):
+        return today.replace(day=1), today
+    if re.search(r"\bthis year\b", text):
+        return today.replace(month=1, day=1), today
+    m = _SPAN_RE.search(text)
+    if m:
+        count = m.group(1) or "1"
+        n = int(count) if count.isdigit() else _WORDS[count]
+        n = max(1, min(n * _SPAN_DAYS[m.group(2)], 3650))
+        return today - timedelta(days=n - 1), today
+    if re.search(r"\btoday\b", text):
+        return today, today
+    return None
 
 
 def parse_date_range(text: str, *, today: date | None = None) -> dict[str, Any]:
@@ -15,6 +44,15 @@ def parse_date_range(text: str, *, today: date | None = None) -> dict[str, Any]:
     raw = (text or "").strip().lower()
     if not raw:
         return {"ok": False, "limitation": "Empty date text"}
+
+    named = _named_period(raw, today)
+    if named:
+        return {
+            "ok": True,
+            "start": named[0].isoformat(),
+            "end": named[1].isoformat(),
+            "method": "heuristic",
+        }
 
     # Try optional dateparser
     try:
@@ -49,28 +87,6 @@ def parse_date_range(text: str, *, today: date | None = None) -> dict[str, Any]:
     except ImportError:
         pass
 
-    # Heuristics (no extra dependency)
-    if raw in {"today"}:
-        return {"ok": True, "start": today.isoformat(), "end": today.isoformat(), "method": "heuristic"}
-    if raw in {"yesterday"}:
-        d = today - timedelta(days=1)
-        return {"ok": True, "start": d.isoformat(), "end": d.isoformat(), "method": "heuristic"}
-    if "last 7" in raw or "past week" in raw or "last week" in raw:
-        start = today - timedelta(days=6)
-        return {
-            "ok": True,
-            "start": start.isoformat(),
-            "end": today.isoformat(),
-            "method": "heuristic",
-        }
-    if "last 30" in raw or "past month" in raw or "last month" in raw:
-        start = today - timedelta(days=29)
-        return {
-            "ok": True,
-            "start": start.isoformat(),
-            "end": today.isoformat(),
-            "method": "heuristic",
-        }
     # ISO date
     try:
         d = datetime.strptime(raw[:10], "%Y-%m-%d").date()
@@ -80,6 +96,6 @@ def parse_date_range(text: str, *, today: date | None = None) -> dict[str, Any]:
 
     return {
         "ok": False,
-        "limitation": "Could not parse date; install dateparser for richer NL, or use YYYY-MM-DD / today / last 7 days.",
+        "limitation": "Could not parse date; use YYYY-MM-DD / today / last 7 days.",
         "method": "none",
     }

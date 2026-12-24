@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +14,11 @@ BACKUP_GLOBS = (
     "aegis_*.sqlite3",
     "*.sqlite3",
     "geo.json",
+    "geo_consent.json",
 )
+# Google tokens stay on this machine; sign in again after a restore.
+NEVER_BACKED_UP = {"aegis_oauth.sqlite3"}
+_RESTORABLE = re.compile(r"(aegis_[a-z_]+\.sqlite3|geo(_consent)?\.json)")
 
 
 def _iter_backup_files(data_dir: Path) -> Iterable[Path]:
@@ -22,7 +27,7 @@ def _iter_backup_files(data_dir: Path) -> Iterable[Path]:
         for path in sorted(data_dir.glob(pattern)):
             if not path.is_file():
                 continue
-            if path in seen:
+            if path in seen or path.name in NEVER_BACKED_UP:
                 continue
             seen.add(path)
             yield path
@@ -58,20 +63,25 @@ def restore_backup_zip(data_dir: Path | str, data: bytes) -> dict:
     root.mkdir(parents=True, exist_ok=True)
     if not data:
         raise ValueError("Empty backup")
-    restored: list[str] = []
-    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+    members: dict[str, bytes] = {}
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Not a ZIP file") from exc
+    with archive as zf:
         for info in zf.infolist():
             name = info.filename
             if name.endswith("/") or name == "BACKUP_META.txt":
                 continue
             base = Path(name).name
-            if not (base.endswith(".sqlite3") or base.endswith(".json")):
+            if not _RESTORABLE.fullmatch(base) or base in NEVER_BACKED_UP:
                 continue
-            if ".." in base or "/" in base or "\\" in base:
-                continue
-            target = root / base
-            target.write_bytes(zf.read(info))
-            restored.append(base)
-    if not restored:
-        raise ValueError("No sqlite/json members found in backup")
-    return {"restored": restored, "count": len(restored)}
+            content = zf.read(info)
+            if base.endswith(".sqlite3") and not content.startswith(b"SQLite format 3\0"):
+                raise ValueError(f"{base} is not a SQLite database; nothing was restored")
+            members[base] = content
+    if not members:
+        raise ValueError("No Aegis databases found in backup")
+    for base, content in members.items():
+        (root / base).write_bytes(content)
+    return {"restored": list(members), "count": len(members)}

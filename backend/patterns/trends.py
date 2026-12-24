@@ -18,9 +18,10 @@ def trend_direction(metric: str, *, days: int = 14, metrics: HealthMetricsStore 
     avg1 = sum(p.value for p in first) / len(first)
     avg2 = sum(p.value for p in second) / len(second)
     change = avg2 - avg1
-    if change > 5:
+    threshold = abs(avg1) * 0.03  # 3%, so it works for kg as well as steps
+    if change > threshold:
         direction = "up"
-    elif change < -5:
+    elif change < -threshold:
         direction = "down"
     else:
         direction = "flat"

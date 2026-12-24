@@ -1,8 +1,9 @@
-"""Connector adapters — fixture mode first (OAuth later)."""
+"""Connector adapters: live Google when signed in, bundled fixtures otherwise."""
 
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from typing import Any
 
 from backend.connectors.status import (
@@ -14,9 +15,9 @@ from backend.connectors.status import (
 )
 from backend.connectors.takeout import ingest_takeout_bytes, ingest_takeout_zip
 from backend.health.schema import DataQuality, DataSource, Provenance
-from backend.health.store import HealthMetricsStore
+from backend.health.store import HealthMetricsStore, _day_to_epoch, stable_point_id
 from backend.sync.fixtures import load_fixture_bundle
-from backend.sync.registry import SourceId, SourceRegistry, SyncResult
+from backend.sync.registry import SourceId, SourceRegistry, SyncError, SyncResult
 
 __all__ = [
     "FITBIT_REQUIRED_METRICS",
@@ -26,7 +27,8 @@ __all__ = [
     "fitbit_config_state",
     "ingest_takeout_bytes",
     "ingest_takeout_zip",
-    "register_fixture_connectors",
+    "register_connectors",
+    "sync_calendar",
     "sync_calendar_fixture",
     "sync_fitbit_fixture",
     "sync_takeout_fixture",
@@ -73,11 +75,8 @@ def expand_fitbit_fixture_metrics(bundle: dict[str, Any]) -> dict[str, list[dict
         metrics["active_minutes"] = [
             {"date": a["date"], "value": float(a.get("minutes") or 0)} for a in bundle["activities"]
         ]
-    for required in FITBIT_REQUIRED_METRICS:
-        metrics.setdefault(
-            required,
-            [{"date": "2026-09-07", "value": 0.0}],
-        )
+    if "activity_minutes" not in metrics and "active_minutes" in metrics:
+        metrics["activity_minutes"] = metrics["active_minutes"]
     return metrics
 
 
@@ -99,8 +98,6 @@ def sync_fitbit_fixture(registry: SourceRegistry, source_id: SourceId) -> SyncRe
     for metric, points in metrics.items():
         for p in points:
             day = p.get("date")
-            from backend.health.store import _day_to_epoch
-
             observed = _day_to_epoch(day) if day else now
             store.upsert_point(
                 metric=metric,
@@ -108,6 +105,7 @@ def sync_fitbit_fixture(registry: SourceRegistry, source_id: SourceId) -> SyncRe
                 day=day,
                 observed_at=observed,
                 provenance=prov.model_copy(update={"observed_at": observed}),
+                point_id=stable_point_id("fitbit_fixture", metric, day or p["value"]),
             )
             written += 1
     status = registry._load(source_id.value)
@@ -121,6 +119,65 @@ def sync_fitbit_fixture(registry: SourceRegistry, source_id: SourceId) -> SyncRe
         success=True,
         record_count=written,
         detail="Fitbit fixture sync complete (not live OAuth)",
+        status=status,
+    )
+
+
+def _event_epoch(start: str | None, fallback: float) -> float:
+    try:
+        parsed = datetime.fromisoformat(str(start).replace("Z", "+00:00"))
+    except ValueError:
+        return fallback
+    return parsed.timestamp()
+
+
+def sync_calendar(registry: SourceRegistry, source_id: SourceId) -> SyncResult:
+    """Live events once signed in; sample events until Google is configured."""
+    from backend.connectors import google_oauth
+
+    state = google_oauth.status(google_oauth.SOURCE_CALENDAR)["integration_state"]
+    if state == "needs_credentials":
+        return sync_calendar_fixture(registry, source_id)
+    pull = google_oauth.calendar_events_live(max_results=100)
+    status = registry._load(source_id.value)
+    if not pull["ok"]:
+        code = "sync_failed" if pull["mode"] == "error" else "needs_token"
+        err = SyncError(code=code, message=pull["detail"], at=time.time())
+        return SyncResult(
+            source_id=source_id, success=False, detail=pull["detail"], error=err, status=status
+        )
+    store = HealthMetricsStore()
+    # Upcoming events change and get cancelled, so the local copy is replaced.
+    store.delete_by_extractor("calendar_fixture")
+    store.delete_by_extractor("google_calendar")
+    now = time.time()
+    for i, ev in enumerate(pull["events"]):
+        observed = _event_epoch(ev["start"], now)
+        store.upsert_point(
+            metric="calendar_event",
+            value=float(i + 1),
+            observed_at=observed,
+            provenance=Provenance(
+                source=DataSource.CALENDAR,
+                recorded_at=now,
+                observed_at=observed,
+                quality=DataQuality.HIGH,
+                extractor="google_calendar",
+            ),
+            meta=ev,
+            point_id=stable_point_id("google_calendar", ev["id"] or i, ev["start"]),
+        )
+    status.coverage = {
+        "fields": ["name", "location", "description", "start", "end"],
+        "events": pull["count"],
+        "mode": "live",
+        "write_access": False,
+    }
+    return SyncResult(
+        source_id=source_id,
+        success=True,
+        record_count=pull["count"],
+        detail=pull["detail"],
         status=status,
     )
 
@@ -161,6 +218,7 @@ def sync_calendar_fixture(registry: SourceRegistry, source_id: SourceId) -> Sync
             observed_at=now + i,
             provenance=prov,
             meta=ev,
+            point_id=stable_point_id("calendar_fixture", i),
         )
     status = registry._load(source_id.value)
     status.coverage = {
@@ -180,10 +238,16 @@ def sync_calendar_fixture(registry: SourceRegistry, source_id: SourceId) -> Sync
 
 
 def sync_takeout_fixture(registry: SourceRegistry, source_id: SourceId) -> SyncResult:
-    """Minimal Takeout ZIP/CSV fallback fixture (no Google account required)."""
-    from backend.health.store import _day_to_epoch
-
+    """Sample points until a real Takeout ZIP is imported, then never again."""
     store = HealthMetricsStore()
+    imported = store.count_by_extractor("takeout_zip") + store.count_by_extractor("takeout_json")
+    if imported:
+        return SyncResult(
+            source_id=source_id,
+            success=True,
+            record_count=imported,
+            detail="Takeout data is already imported. Upload a new ZIP to update it.",
+        )
     now = time.time()
     observed = _day_to_epoch("2026-09-07")
     prov = Provenance(
@@ -195,10 +259,12 @@ def sync_takeout_fixture(registry: SourceRegistry, source_id: SourceId) -> SyncR
         notes="future-compatible Takeout fallback fixture",
     )
     store.upsert_point(
-        metric="steps", value=9000, day="2026-09-07", observed_at=observed, provenance=prov
+        metric="steps", value=9000, day="2026-09-07", observed_at=observed, provenance=prov,
+        point_id=stable_point_id("takeout_fixture", "steps"),
     )
     store.upsert_point(
-        metric="resting_hr", value=60, day="2026-09-07", observed_at=observed, provenance=prov
+        metric="resting_hr", value=60, day="2026-09-07", observed_at=observed, provenance=prov,
+        point_id=stable_point_id("takeout_fixture", "resting_hr"),
     )
     status = registry._load(source_id.value)
     status.coverage = {
@@ -215,35 +281,82 @@ def sync_takeout_fixture(registry: SourceRegistry, source_id: SourceId) -> SyncR
     )
 
 
-def sync_google_health_scaffold(registry: SourceRegistry, source_id: SourceId) -> SyncResult:
-    """Live Google Health API gate — soft-fail until secrets + token exist."""
+def sync_google_health(registry: SourceRegistry, source_id: SourceId) -> SyncResult:
+    """Pull recent days from the Google Health API; fails softly until signed in."""
     from backend.connectors import google_oauth
-    from backend.sync.registry import SyncError
 
-    pull = google_oauth.health_pull_scaffold()
+    pull = google_oauth.health_pull()
     status = registry._load(source_id.value)
-    status.coverage = {**dict(status.coverage or {}), **pull, **google_oauth.status(google_oauth.SOURCE_HEALTH)}
-    if pull.get("mode") in {"needs_credentials", "needs_token"}:
-        err = SyncError(code=str(pull["mode"]), message=str(pull.get("detail") or ""), at=time.time())
-        return SyncResult(
-            source_id=source_id,
-            success=False,
-            record_count=0,
-            detail=str(pull.get("detail") or "Google Health not ready"),
-            error=err,
-            status=status,
-        )
+    status.coverage = {
+        **dict(status.coverage or {}),
+        **{k: pull[k] for k in ("mode", "metrics", "errors", "from", "to") if k in pull},
+    }
+    err = None
+    if not pull["ok"]:
+        code = "sync_failed" if pull["mode"] == "error" else pull["mode"]
+        err = SyncError(code=code, message=pull["detail"], at=time.time())
     return SyncResult(
         source_id=source_id,
-        success=True,
-        record_count=0,
-        detail=str(pull.get("detail") or "Google Health token ready (dataset sync scaffolded)"),
+        success=pull["ok"],
+        record_count=pull["written"],
+        detail=pull["detail"],
+        error=err,
         status=status,
     )
 
 
-def register_fixture_connectors(registry: SourceRegistry) -> None:
+def sync_weather(registry: SourceRegistry, source_id: SourceId) -> SyncResult:
+    """Refresh the cached weather and store today's air quality and temperature."""
+    from backend.environment import fetch_environment
+
+    env = fetch_environment(refresh=True)
+    status = registry._load(source_id.value)
+    if env["mode"] != "live":
+        # Switched off by AEGIS_WEATHER is a setting; anything else may recover.
+        code = "sync_failed" if env.get("error") else "not_configured"
+        err = SyncError(code=code, message=env["detail"], at=time.time())
+        return SyncResult(
+            source_id=source_id, success=False, detail=env["detail"], error=err, status=status
+        )
+    store = HealthMetricsStore()
+    now = time.time()
+    day = datetime.now().date().isoformat()
+    written = 0
+    for metric, value, unit in (
+        ("us_aqi", env["aqi"]["us_aqi"], "US AQI"),
+        ("outdoor_temp_c", env["weather"]["temp_c"], "C"),
+    ):
+        if value is None:
+            continue
+        store.upsert_point(
+            metric=metric,
+            value=float(value),
+            unit=unit,
+            day=day,
+            observed_at=now,
+            provenance=Provenance(
+                source=DataSource.WEATHER,
+                recorded_at=now,
+                observed_at=now,
+                quality=DataQuality.MEDIUM,
+                extractor="open_meteo",
+            ),
+            point_id=stable_point_id("open_meteo", metric, day),
+        )
+        written += 1
+    status.coverage = {"mode": "live", "metrics": ["us_aqi", "outdoor_temp_c"]}
+    return SyncResult(
+        source_id=source_id,
+        success=True,
+        record_count=written,
+        detail=env["detail"],
+        status=status,
+    )
+
+
+def register_connectors(registry: SourceRegistry) -> None:
     registry.register_handler(SourceId.FITBIT, sync_fitbit_fixture)
-    registry.register_handler(SourceId.CALENDAR, sync_calendar_fixture)
+    registry.register_handler(SourceId.CALENDAR, sync_calendar)
     registry.register_handler(SourceId.TAKEOUT, sync_takeout_fixture)
-    registry.register_handler(SourceId.GOOGLE_HEALTH, sync_google_health_scaffold)
+    registry.register_handler(SourceId.GOOGLE_HEALTH, sync_google_health)
+    registry.register_handler(SourceId.WEATHER, sync_weather)

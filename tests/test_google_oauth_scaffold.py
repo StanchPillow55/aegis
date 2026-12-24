@@ -62,7 +62,9 @@ def test_google_auth_url_when_credentials_present(monkeypatch, tmp_path):
     assert health.status_code == 200
     h = health.json()
     assert h["integration_state"] == "configured"
-    assert "fitness.activity.read" in (h.get("auth_url") or "")
+    # Google Fit scopes are closed to new apps; the Google Health API replaces them.
+    assert "googlehealth.activity_and_fitness.readonly" in (h.get("auth_url") or "")
+    assert "auth/fitness." not in h["auth_url"]
     assert h["primary_metric_path"] is True
 
 

@@ -7,8 +7,6 @@ needs_credentials and fixture sync remains available separately.
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import os
 import sqlite3
@@ -19,6 +17,7 @@ from typing import Any
 from urllib import error, parse, request
 
 from backend.config import get_settings
+from backend.connectors import token_store
 
 FITBIT_AUTH_URL = "https://www.fitbit.com/oauth2/authorize"
 FITBIT_TOKEN_URL = "https://api.fitbit.com/oauth2/token"
@@ -72,19 +71,7 @@ def _token_db() -> Path:
 
 
 def _fernet():
-    try:
-        from cryptography.fernet import Fernet
-    except ImportError:
-        return None
-    # Prefer explicit key; never hardcode a shared "demo" seed as production truth
-    raw = os.environ.get("AEGIS_TOKEN_KEY") or ""
-    if raw:
-        key = raw.encode() if len(raw) == 44 else base64.urlsafe_b64encode(hashlib.sha256(raw.encode()).digest())
-    else:
-        # Local-only derived key from data dir path (machine-local, not a fake auth backdoor)
-        seed = str(_token_db().resolve()).encode()
-        key = base64.urlsafe_b64encode(hashlib.sha256(seed).digest())
-    return Fernet(key)
+    return token_store.fernet()
 
 
 def _connect() -> sqlite3.Connection:

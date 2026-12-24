@@ -1,13 +1,8 @@
-"""Google OAuth scaffolding for Calendar + Health (Fit) — up to secrets boundary.
+"""Google sign-in for Calendar and the Google Health API (both read-only).
 
-Without GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET:
-  integration_state=needs_credentials, never authenticated.
-
-With credentials but no token:
-  auth_url available; exchange_code stores encrypted tokens locally.
-
-Never fakes OAuth success. Live Calendar/Health pulls only run with a real token.
-Fitbit remains legacy/not-primary (see docs/CONNECTORS.md).
+Nothing here pretends to be connected: without GOOGLE_CLIENT_ID and
+GOOGLE_CLIENT_SECRET the state is ``needs_credentials``, and data is only
+fetched with a stored token. Expired tokens are refreshed on use.
 """
 
 from __future__ import annotations
@@ -18,10 +13,12 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib import error, parse, request
 
-from backend.connectors import token_store
+from backend.connectors import google_health, token_store
+from backend.health.store import HealthMetricsStore
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
 SOURCE_CALENDAR = "google_calendar"
 SOURCE_HEALTH = "google_health"
@@ -29,10 +26,9 @@ SOURCE_HEALTH = "google_health"
 CALENDAR_SCOPES = "https://www.googleapis.com/auth/calendar.readonly"
 HEALTH_SCOPES = " ".join(
     [
-        "https://www.googleapis.com/auth/fitness.activity.read",
-        "https://www.googleapis.com/auth/fitness.heart_rate.read",
-        "https://www.googleapis.com/auth/fitness.sleep.read",
-        "https://www.googleapis.com/auth/fitness.body.read",
+        "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
+        "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly",
+        "https://www.googleapis.com/auth/googlehealth.sleep.readonly",
     ]
 )
 
@@ -75,7 +71,8 @@ def scopes_for(source: str) -> str:
     return CALENDAR_SCOPES if source == SOURCE_CALENDAR else HEALTH_SCOPES
 
 
-def auth_url(source: str, redirect_uri: str | None = None) -> str | None:
+def auth_url(source: str) -> str | None:
+    """Start a sign-in: every call creates a new single-use state."""
     if not credentials_present():
         return None
     if source not in {SOURCE_CALENDAR, SOURCE_HEALTH}:
@@ -83,18 +80,18 @@ def auth_url(source: str, redirect_uri: str | None = None) -> str | None:
     params = {
         "response_type": "code",
         "client_id": _client_id(),
-        "redirect_uri": redirect_uri or redirect_uri_for(source),
+        "redirect_uri": redirect_uri_for(source),
         "scope": scopes_for(source),
         "access_type": "offline",
         "prompt": "consent",
-        "include_granted_scopes": "true",
+        "state": token_store.new_state(source),
     }
     return f"{GOOGLE_AUTH_URL}?{parse.urlencode(params)}"
 
 
 def status(source: str) -> dict[str, Any]:
     """Honest Google connector status for calendar or health."""
-    label = "Google Calendar" if source == SOURCE_CALENDAR else "Google Health / Fit API"
+    label = "Google Calendar" if source == SOURCE_CALENDAR else "Google Health API"
     primary = source == SOURCE_HEALTH
     if not credentials_present():
         return {
@@ -117,7 +114,6 @@ def status(source: str) -> dict[str, Any]:
             "fixture_available": True,
         }
     token = token_store.get_token(source)
-    url = auth_url(source)
     if not token:
         return {
             "source": source,
@@ -126,12 +122,13 @@ def status(source: str) -> dict[str, Any]:
             "integration_state": "configured",
             "live_oauth": True,
             "primary_metric_path": primary,
-            "auth_url": url,
+            "auth_url": None,
             "scopes": scopes_for(source),
-            "detail": f"Credentials present; authorize via auth_url. Not authenticated yet.",
+            "detail": "Credentials present. Not signed in yet.",
             "fixture_available": True,
         }
-    expired = bool(token.get("expired"))
+    # An expired access token is routine as long as we can refresh it.
+    expired = bool(token.get("expired")) and not token.get("refresh_token")
     return {
         "source": source,
         "label": label,
@@ -139,118 +136,167 @@ def status(source: str) -> dict[str, Any]:
         "integration_state": "connected" if not expired else "token_expired",
         "live_oauth": True,
         "primary_metric_path": primary,
-        "auth_url": url if expired else None,
+        "auth_url": None,
         "scopes": token.get("scopes") or scopes_for(source),
         "expires_at": datetime.fromtimestamp(
             token["expires_at"], tz=timezone.utc
         ).isoformat(),
         "detail": (
-            f"Live {label} token on disk."
+            f"Signed in to {label}."
             if not expired
-            else "Token expired — re-authorize."
+            else "Token expired. Sign in again."
         ),
         "fixture_available": True,
     }
 
 
-def exchange_code(
-    source: str, code: str, redirect_uri: str | None = None
+def _http_json(
+    method: str, url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None
 ) -> dict[str, Any]:
+    """The only place this module touches the network."""
+    req = request.Request(
+        url, data=data, headers={"User-Agent": "aegis-local", **(headers or {})}, method=method
+    )
+    with request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode() or "{}")
+
+
+def _token_request(fields: dict[str, str]) -> dict[str, Any]:
+    fields = {**fields, "client_id": _client_id(), "client_secret": _client_secret()}
+    return _http_json(
+        "POST",
+        GOOGLE_TOKEN_URL,
+        data=parse.urlencode(fields).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+
+
+def exchange_code(source: str, code: str, state: str) -> dict[str, Any]:
     if source not in {SOURCE_CALENDAR, SOURCE_HEALTH}:
         return {"ok": False, "detail": f"Unknown Google source: {source}"}
     if not credentials_present():
         return {"ok": False, "detail": "Google OAuth not configured (missing credentials)."}
+    if not token_store.consume_state(source, state):
+        return {"ok": False, "detail": "This sign-in link is unknown or expired. Start again."}
     if not code.strip():
         return {"ok": False, "detail": "Authorization code required."}
-    data = parse.urlencode(
-        {
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": redirect_uri or redirect_uri_for(source),
-            "client_id": _client_id(),
-            "client_secret": _client_secret(),
-        }
-    ).encode()
-    req = request.Request(
-        GOOGLE_TOKEN_URL,
-        data=data,
-        headers={
-            "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "aegis-local",
-        },
-        method="POST",
-    )
     try:
-        with request.urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode())
-    except (error.URLError, error.HTTPError, TimeoutError, OSError, ValueError) as exc:
-        return {"ok": False, "detail": f"Token exchange failed: {exc}"}
+        payload = _token_request(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri_for(source),
+            }
+        )
+        access = payload["access_token"]
+    except (OSError, ValueError, KeyError) as exc:
+        return {"ok": False, "detail": f"Token exchange failed: {type(exc).__name__}: {exc}"}
     stored = token_store.store_token(
         source,
-        payload["access_token"],
+        access,
         payload.get("refresh_token") or "",
         int(payload.get("expires_in") or 3600),
         scopes=payload.get("scope") or scopes_for(source),
     )
     if not stored.get("stored"):
-        return {"ok": False, "detail": stored.get("detail"), "token_received": True}
-    return {
-        "ok": True,
-        "source": source,
-        "detail": f"{source} authorized.",
-        "expires_at": stored.get("expires_at"),
-    }
+        return {"ok": False, "detail": stored.get("detail")}
+    return {"ok": True, "source": source, "expires_at": stored.get("expires_at")}
+
+
+def access_token(source: str) -> str | None:
+    """A working access token, refreshed if needed, or None if sign-in is required."""
+    tok = token_store.get_token(source)
+    if not tok:
+        return None
+    if not tok["expired"]:
+        return tok["access_token"]
+    if not tok["refresh_token"] or not credentials_present():
+        return None
+    try:
+        payload = _token_request(
+            {"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]}
+        )
+    except error.HTTPError as exc:
+        if exc.code in {400, 401}:  # access was withdrawn at Google
+            token_store.clear_token(source)
+            return None
+        raise
+    token_store.store_token(
+        source,
+        payload["access_token"],
+        payload.get("refresh_token") or tok["refresh_token"],
+        int(payload.get("expires_in") or 3600),
+        scopes=payload.get("scope") or tok["scopes"],
+    )
+    return payload["access_token"]
 
 
 def revoke(source: str) -> dict[str, Any]:
-    return token_store.clear_token(source)
+    """Withdraw access at Google, then delete the local copy whatever Google says."""
+    tok = token_store.get_token(source)
+    remote = False
+    if tok:
+        try:
+            _http_json(
+                "POST",
+                GOOGLE_REVOKE_URL,
+                data=parse.urlencode(
+                    {"token": tok["refresh_token"] or tok["access_token"]}
+                ).encode(),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            remote = True
+        except (OSError, ValueError):
+            pass
+    out = token_store.clear_token(source)
+    out["revoked_at_google"] = remote
+    if tok and not remote:
+        out["detail"] = (
+            "Local token deleted, but Google could not be reached. "
+            "Remove Aegis at https://myaccount.google.com/permissions to finish."
+        )
+    return out
 
 
 def calendar_events_live(*, max_results: int = 10) -> dict[str, Any]:
-    """Fetch upcoming events when a live Calendar token exists (read-only)."""
-    tok = token_store.get_token(SOURCE_CALENDAR)
-    if not tok or tok.get("expired"):
-        return {
-            "ok": False,
-            "mode": "needs_token",
-            "events": [],
-            "detail": "No usable Google Calendar token — authorize or use fixture sync.",
-        }
-    params = parse.urlencode(
-        {
-            "maxResults": max(1, min(max_results, 50)),
-            "singleEvents": "true",
-            "orderBy": "startTime",
-            "timeMin": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        }
-    )
-    url = f"https://www.googleapis.com/calendar/v3/calendars/primary/events?{params}"
-    req = request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {tok['access_token']}",
-            "User-Agent": "aegis-local",
-        },
-        method="GET",
-    )
+    """Upcoming events from the primary calendar (read-only)."""
     try:
-        with request.urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode())
-    except (error.URLError, error.HTTPError, TimeoutError, OSError, ValueError) as exc:
-        return {"ok": False, "mode": "error", "events": [], "detail": str(exc)}
+        token = access_token(SOURCE_CALENDAR)
+        if token is None:
+            return {
+                "ok": False,
+                "mode": "needs_token",
+                "events": [],
+                "detail": "No usable Google Calendar token — authorize or use fixture sync.",
+            }
+        params = parse.urlencode(
+            {
+                "maxResults": max(1, min(max_results, 250)),
+                "singleEvents": "true",
+                "orderBy": "startTime",
+                "timeMin": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            }
+        )
+        payload = _http_json(
+            "GET",
+            f"https://www.googleapis.com/calendar/v3/calendars/primary/events?{params}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        detail = f"{type(exc).__name__}: {exc}"
+        return {"ok": False, "mode": "error", "events": [], "detail": detail}
     events = []
     for item in payload.get("items") or []:
-        start = (item.get("start") or {}).get("dateTime") or (item.get("start") or {}).get(
-            "date"
-        )
-        end = (item.get("end") or {}).get("dateTime") or (item.get("end") or {}).get("date")
+        start, end = item.get("start") or {}, item.get("end") or {}
         events.append(
             {
+                "id": item.get("id"),
                 "name": item.get("summary") or "(untitled)",
                 "location": item.get("location"),
                 "description": item.get("description"),
-                "start": start,
-                "end": end,
+                "start": start.get("dateTime") or start.get("date"),
+                "end": end.get("dateTime") or end.get("date"),
+                "all_day": "dateTime" not in start,
             }
         )
     return {
@@ -263,35 +309,44 @@ def calendar_events_live(*, max_results: int = 10) -> dict[str, Any]:
     }
 
 
-def health_pull_scaffold() -> dict[str, Any]:
-    """Honest Health API gate — no silent fake metrics without a token."""
+def health_pull(store: HealthMetricsStore | None = None, *, days: int = 30) -> dict[str, Any]:
+    """Copy recent days from the Google Health API into the local store."""
     st = status(SOURCE_HEALTH)
     if st["integration_state"] == "needs_credentials":
         return {
             "ok": False,
             "mode": "needs_credentials",
             "metrics": [],
+            "written": 0,
             "detail": st["detail"],
             "fallback": "use_takeout_zip",
         }
-    if not st.get("authenticated"):
+    try:
+        token = access_token(SOURCE_HEALTH)
+    except (OSError, ValueError, KeyError) as exc:
+        detail = f"Could not refresh the Google token: {type(exc).__name__}"
+        return {"ok": False, "mode": "error", "metrics": [], "written": 0, "detail": detail}
+    if token is None:
         return {
             "ok": False,
             "mode": "needs_token",
             "metrics": [],
-            "auth_url": st.get("auth_url"),
-            "detail": st["detail"],
+            "written": 0,
+            "detail": "Sign in to Google Health first.",
             "fallback": "use_takeout_zip",
         }
-    # Token present: scaffold acknowledges readiness but defers dataset mapping
-    # to a follow-up slice once operator verifies live Fitness API access.
-    return {
-        "ok": True,
-        "mode": "token_ready",
-        "metrics": [],
-        "detail": (
-            "Google Health token present. Live Fitness dataset mapping is scaffolded; "
-            "use Takeout ZIP for bulk import until dataset sync is enabled."
-        ),
-        "fallback": "takeout_still_primary_for_bulk",
-    }
+
+    def fetch(method: str, url: str, body: dict[str, Any] | None) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {token}"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        return _http_json(method, url, data=data, headers=headers)
+
+    result = google_health.pull(fetch, store or HealthMetricsStore(), days=days)
+    ok = not result["all_failed"]
+    detail = f"Read {result['written']} daily values from Google Health."
+    if result["errors"]:
+        detail += f" Could not read: {', '.join(sorted(result['errors']))}."
+    return {"ok": ok, "mode": "live" if ok else "error", "detail": detail, **result}

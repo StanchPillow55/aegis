@@ -1,13 +1,12 @@
-"""Source registry + sync status (Slice 1).
+"""Source registry + sync status.
 
-Fixture/manual sources are fully runnable. External connectors (Fitbit,
-Calendar, weather) are registered as disabled stubs that fail soft until
-OAuth/adapters land.
+External connectors start disabled and fail softly when they are not set up.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 from enum import Enum
@@ -19,6 +18,8 @@ from pydantic import BaseModel, Field
 from backend.health.schema import SCHEMA_VERSION
 
 STALE_AFTER_SECONDS = 24 * 3600
+
+logger = logging.getLogger("aegis.sync")
 
 
 class SourceId(str, Enum):
@@ -131,14 +132,14 @@ def _default_sources() -> dict[str, SourceStatus]:
         ),
         SourceId.GOOGLE_HEALTH.value: SourceStatus(
             source_id=SourceId.GOOGLE_HEALTH,
-            label="Google Health API (live OAuth scaffold)",
+            label="Google Health API (read-only OAuth)",
             enabled=False,
             supports_background=True,
             kind="external",
             coverage={
                 "primary_metric_path": True,
                 "oauth": True,
-                "scopes": ["fitness.activity", "fitness.heart_rate", "fitness.sleep", "fitness.body"],
+                "scopes": ["activity_and_fitness", "health_metrics_and_measurements", "sleep"],
             },
         ),
         SourceId.WEATHER.value: SourceStatus(
@@ -170,13 +171,12 @@ class SourceRegistry:
         self._ensure_defaults()
         self.register_handler(SourceId.FIXTURE, _sync_fixture)
         self.register_handler(SourceId.MANUAL, _sync_manual_noop)
-        # Fixture-mode connectors (OAuth later)
         try:
-            from backend.connectors import register_fixture_connectors
+            from backend.connectors import register_connectors
 
-            register_fixture_connectors(self)
-        except Exception:
-            pass
+            register_connectors(self)
+        except ImportError:
+            logger.exception("connectors unavailable")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path))
@@ -380,7 +380,7 @@ class SourceRegistry:
         if handler is None:
             err = SyncError(
                 code="not_configured",
-                message=f"No sync handler for {key} (fixture/manual only in Slice 1)",
+                message=f"No sync handler for {key} yet",
                 at=now,
             )
             status.last_error = err
@@ -439,8 +439,8 @@ class SourceRegistry:
     ) -> SyncResult:
         """Sync one source with exponential backoff on soft failure.
 
-        Disabled sources are not retried. ``not_configured`` failures are not
-        retried (configuration will not change mid-loop). Transient
+        Disabled, unconfigured and signed-out sources are not retried, since
+        that will not change mid-loop. Transient
         ``sync_failed`` errors retry up to ``max_retries`` times.
         """
         cfg = self.get_config()
@@ -460,7 +460,7 @@ class SourceRegistry:
                 )
                 return last
             code = last.error.code if last.error else ""
-            if code in {"disabled", "not_configured"}:
+            if code in {"disabled", "not_configured", "needs_credentials", "needs_token"}:
                 return last
             if attempt >= attempts:
                 break
@@ -477,8 +477,34 @@ class SourceRegistry:
             # Skip pure manual no-op unless explicitly called
             if status.source_id == SourceId.MANUAL:
                 continue
+            if status.source_id == SourceId.FIXTURE and not self.demo_data_wanted():
+                continue
             results.append(self.sync_one(status.source_id))
         return results
+
+    def demo_data_wanted(self) -> bool:
+        """Routine syncs stop loading sample data once the user has their own."""
+        from backend.health.store import HealthMetricsStore
+
+        return not HealthMetricsStore().has_non_fixture_data()
+
+    def record_import(self, source_id: SourceId | str, count: int, detail: str) -> SourceStatus:
+        """Note a file import that did not go through a sync handler."""
+        sid = SourceId(source_id)
+        now = time.time()
+        status = self._load(sid.value)
+        status.enabled = True
+        status.last_attempt_at = status.last_success_at = now
+        status.last_error = None
+        status.record_count = count
+        if sid != SourceId.FIXTURE:
+            self.set_enabled(SourceId.FIXTURE, False)  # sample data has done its job
+        self._append_history(
+            SyncHistoryEntry(
+                source_id=sid, attempted_at=now, success=True, record_count=count, detail=detail
+            )
+        )
+        return self._save(status)
 
     def stale_sources(self) -> list[SourceStatus]:
         return [s for s in self.list_sources() if s.enabled and s.stale]

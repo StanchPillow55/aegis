@@ -1,6 +1,10 @@
 """Open-Meteo weather + AQI client with honest live|offline|disabled modes.
 
-No API key required. Network failures never pretend to be live success.
+No API key required. Network failures never pretend to be live success: the last
+good reading is returned with its age, or a labelled fixture if there is none.
+
+Readings for the default city are cached on disk. Readings for the user's own
+location are kept in memory only, because coordinates must not be stored.
 """
 
 from __future__ import annotations
@@ -8,13 +12,18 @@ from __future__ import annotations
 import json
 import os
 import time
+from pathlib import Path
 from typing import Any
 from urllib import error, request
+
+from backend.config import get_settings
 
 # San Francisco default when geo is disabled (privacy default-off)
 _DEFAULT_LAT = 37.7749
 _DEFAULT_LON = -122.4194
 _TIMEOUT_S = 4.0
+_CACHE_TTL_S = 30 * 60
+_memory_cache: dict[tuple[float, float], dict[str, Any]] = {}
 
 _OFFLINE_FIXTURE = {
     "temp_c": 18.0,
@@ -47,16 +56,42 @@ def _http_json(url: str) -> dict[str, Any]:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _cache_path() -> Path:
+    return Path(get_settings().data_dir) / "aegis_weather.json"
+
+
+def _cached(key: tuple[float, float], personal: bool) -> dict[str, Any] | None:
+    if personal:
+        return _memory_cache.get(key)
+    try:
+        return json.loads(_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _remember(key: tuple[float, float], personal: bool, payload: dict[str, Any]) -> None:
+    if personal:
+        _memory_cache.clear()
+        _memory_cache[key] = payload
+        return
+    try:
+        _cache_path().write_text(json.dumps(payload), encoding="utf-8")
+    except OSError:
+        pass  # the cache is optional
+
+
 def fetch_environment(
     *,
     lat: float | None = None,
     lon: float | None = None,
     force_offline: bool | None = None,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Return weather/AQI payload with explicit mode labeling.
 
     Modes:
     - live: network fetch succeeded
+    - cached: network fetch failed; the last live reading, with its age
     - offline: live attempted or forced off; fixture returned and labeled
     - disabled: env var AEGIS_WEATHER=disabled
     """
@@ -77,6 +112,15 @@ def fetch_environment(
 
     latitude = lat if lat is not None else _DEFAULT_LAT
     longitude = lon if lon is not None else _DEFAULT_LON
+    personal = lat is not None and lon is not None
+    # About 1 km: enough for weather, less revealing than the device's fix.
+    latitude, longitude = round(latitude, 2), round(longitude, 2)
+    key = (latitude, longitude)
+    location = {
+        "lat": latitude,
+        "lon": longitude,
+        "precision": "rounded_1km" if personal else "city_default",
+    }
 
     if force_offline:
         return {
@@ -94,8 +138,13 @@ def fetch_environment(
             "detail": "Offline fixture — live Open-Meteo not requested.",
             "fetched_at": time.time(),
             "source": "fixture",
-            "location": {"lat": latitude, "lon": longitude, "precision": "city_default"},
+            "location": location,
         }
+
+    cached = _cached(key, personal)
+    age = time.time() - cached["fetched_at"] if cached else None
+    if cached and not refresh and age < _CACHE_TTL_S:
+        return {**cached, "from_cache": True}
 
     weather_url = (
         "https://api.open-meteo.com/v1/forecast"
@@ -114,7 +163,7 @@ def fetch_environment(
         aqi_current = aqi_raw.get("current") or {}
         us_aqi = aqi_current.get("us_aqi")
         us_aqi_i = int(us_aqi) if us_aqi is not None else None
-        return {
+        payload = {
             "ok": True,
             "mode": "live",
             "weather": {
@@ -129,9 +178,18 @@ def fetch_environment(
             "detail": "Live Open-Meteo weather + AQI.",
             "fetched_at": time.time(),
             "source": "open-meteo",
-            "location": {"lat": latitude, "lon": longitude, "precision": "city_default"},
+            "location": location,
         }
+        _remember(key, personal, payload)
+        return payload
     except (error.URLError, error.HTTPError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        if cached:
+            return {
+                **cached,
+                "mode": "cached",
+                "detail": f"Open-Meteo unavailable; reading from {int(age // 60)} minutes ago.",
+                "error": str(exc),
+            }
         return {
             "ok": True,
             "mode": "offline",
@@ -147,6 +205,6 @@ def fetch_environment(
             "detail": f"Offline fixture — live Open-Meteo unavailable ({type(exc).__name__}: {exc}).",
             "fetched_at": time.time(),
             "source": "fixture",
-            "location": {"lat": latitude, "lon": longitude, "precision": "city_default"},
+            "location": location,
             "error": str(exc),
         }

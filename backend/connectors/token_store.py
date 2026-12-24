@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import secrets
 import sqlite3
 import time
 from pathlib import Path
@@ -26,17 +27,27 @@ def fernet():
         from cryptography.fernet import Fernet
     except ImportError:
         return None
-    raw = os.environ.get("AEGIS_TOKEN_KEY") or ""
-    if raw:
-        key = (
-            raw.encode()
-            if len(raw) == 44
-            else base64.urlsafe_b64encode(hashlib.sha256(raw.encode()).digest())
-        )
-    else:
-        seed = str(token_db_path().resolve()).encode()
-        key = base64.urlsafe_b64encode(hashlib.sha256(seed).digest())
+    raw = os.environ.get("AEGIS_TOKEN_KEY") or _local_key()
+    key = (
+        raw.encode()
+        if len(raw) == 44
+        else base64.urlsafe_b64encode(hashlib.sha256(raw.encode()).digest())
+    )
     return Fernet(key)
+
+
+def _local_key() -> str:
+    """Random per-install key, readable only by this user and never backed up."""
+    path = token_db_path().with_name("aegis_token.key")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return path.read_text(encoding="ascii").strip()
+    key = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
+    with os.fdopen(fd, "w", encoding="ascii") as fh:
+        fh.write(key)
+    return key
 
 
 def _connect() -> sqlite3.Connection:
@@ -56,6 +67,10 @@ def _connect() -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS oauth_states "
+        "(state TEXT PRIMARY KEY, source TEXT NOT NULL, created_at REAL NOT NULL)"
+    )
     # Older Fitbit rows may lack scopes/meta — ignore if columns already exist
     cols = {r[1] for r in conn.execute("PRAGMA table_info(auth_tokens)").fetchall()}
     if "scopes" not in cols:
@@ -64,6 +79,30 @@ def _connect() -> sqlite3.Connection:
         conn.execute("ALTER TABLE auth_tokens ADD COLUMN meta_json TEXT")
     conn.commit()
     return conn
+
+
+STATE_TTL_S = 600
+
+
+def new_state(source: str) -> str:
+    """Single-use value that ties an OAuth callback to a request we started."""
+    state = secrets.token_urlsafe(32)
+    now = time.time()
+    with _connect() as conn:
+        conn.execute("DELETE FROM oauth_states WHERE created_at < ?", (now - STATE_TTL_S,))
+        conn.execute("INSERT INTO oauth_states VALUES (?, ?, ?)", (state, source, now))
+        conn.commit()
+    return state
+
+
+def consume_state(source: str, state: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM oauth_states WHERE state = ? AND source = ? AND created_at >= ?",
+            (state, source, time.time() - STATE_TTL_S),
+        )
+        conn.commit()
+    return cur.rowcount == 1
 
 
 def store_token(

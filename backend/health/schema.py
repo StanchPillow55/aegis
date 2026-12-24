@@ -31,11 +31,11 @@ class DataSource(str, Enum):
     HEURISTIC_EXTRACT = "heuristic_extract"
     OLLAMA_EXTRACT = "ollama_extract"
     FIXTURE = "fixture"
-    # Reserved for later connectors (not implemented in Slice 0):
     FITBIT = "fitbit"
     FITINDEX = "fitindex"
     CALENDAR = "calendar"
     TAKEOUT = "takeout"
+    GOOGLE_HEALTH = "google_health"
     WEATHER = "weather"
 
 

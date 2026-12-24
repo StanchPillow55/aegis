@@ -68,7 +68,6 @@ def propose_from_image(image_bytes: bytes, store: HealthMetricsStore | None = No
         }
 
     weight = parsed.get("weight_kg")
-    # Accept weight_lb mistaken field
     if weight is None and parsed.get("weight") is not None:
         w = float(parsed["weight"])
         weight = _lbs_to_kg(w) if w > 140 else w  # heuristic: large numbers likely lbs
