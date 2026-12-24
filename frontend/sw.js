@@ -1,5 +1,5 @@
-/* aegis PWA service worker — static shell only; never caches API/SQLite. */
-const CACHE = "aegis-shell-v1";
+/* aegis service worker: keeps the page shell for offline use; never caches the API. */
+const CACHE = "aegis-shell-v2";
 const SHELL = [
   "/",
   "/static/styles.css",
@@ -20,13 +20,20 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// Network first, so an update is never hidden by an old cached script.
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith("/api/")) {
-    return; // network only for API
-  }
-  if (event.request.method !== "GET") return;
+  if (url.pathname.startsWith("/api/")) return; // always the network
+  if (event.request.method !== "GET" || !SHELL.includes(url.pathname)) return;
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request))
+    fetch(event.request)
+      .then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          event.waitUntil(caches.open(CACHE).then((c) => c.put(url.pathname, copy)));
+        }
+        return res;
+      })
+      .catch(() => caches.match(url.pathname))
   );
 });

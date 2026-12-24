@@ -1,3 +1,27 @@
+// When AEGIS_API_TOKEN is set the server answers 401 until the token has been
+// exchanged for a session cookie. Ask once, then repeat the request.
+const plainFetch = window.fetch.bind(window);
+let signIn = null;
+
+async function askForToken() {
+  const token = prompt("This Aegis server needs its access token (AEGIS_API_TOKEN):");
+  if (!token) return false;
+  const res = await plainFetch("/api/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: token.trim() }),
+  });
+  return res.ok;
+}
+
+window.fetch = async (url, options) => {
+  const res = await plainFetch(url, options);
+  if (res.status !== 401) return res;
+  signIn = signIn || askForToken();
+  const ok = await signIn;
+  return ok ? plainFetch(url, options) : res;
+};
+
 const form = document.getElementById("compose-form");
 const textarea = document.getElementById("compose-text");
 const directiveBtn = document.getElementById("directive-btn");
@@ -83,14 +107,6 @@ function renderPins() {
   });
 }
 
-function escapeHtml(s) {
-  return String(s)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
 function setPinPicking(on) {
   pinPicking = on;
   document.body.classList.toggle("pin-picking", on);
@@ -135,6 +151,19 @@ document.addEventListener(
 );
 
 attachImgBtn.addEventListener("click", () => composeImage.click());
+
+/** Small JPEG kept with the chat history; the full image is not stored. */
+async function makeThumb(dataUrl) {
+  const img = new Image();
+  img.src = dataUrl;
+  await img.decode();
+  const scale = Math.min(1, 160 / Math.max(img.width, img.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(img.width * scale));
+  canvas.height = Math.max(1, Math.round(img.height * scale));
+  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.7);
+}
 
 composeImage.addEventListener("change", () => {
   const file = composeImage.files?.[0];
@@ -228,7 +257,7 @@ function showDirectivePayload(data) {
       .map((s) => {
         const value = s.score ?? "—";
         const label = s.label || String(s.id || "").replaceAll("_", " ");
-        return `<span title="${(s.relevance || s.rationale || "").replaceAll('"', "&quot;")}">${label}<strong>${value}</strong></span>`;
+        return `<span title="${escapeHtml(s.relevance || s.rationale || "")}">${escapeHtml(label)}<strong>${escapeHtml(value)}</strong></span>`;
       })
       .join("");
     scoreRow.style.gridTemplateColumns = `repeat(${Math.min(selected.length, 5)}, minmax(0, 1fr))`;
@@ -412,7 +441,14 @@ async function submitAsk() {
 
   const pinsSnapshot = [...pinnedContexts];
   const attachments = imageAttachment
-    ? [{ name: imageAttachment.name, mime: imageAttachment.mime, preview: true }]
+    ? [
+        {
+          name: imageAttachment.name,
+          mime: imageAttachment.mime,
+          data_url: imageAttachment.data_url,
+          thumb: await makeThumb(imageAttachment.data_url).catch(() => null),
+        },
+      ]
     : [];
   appendBubble("user", message || "(image)", {
     thumb: imageAttachment?.data_url,
@@ -422,7 +458,6 @@ async function submitAsk() {
   askBtn.disabled = true;
   directiveBtn.disabled = true;
   askBtn.textContent = "Asking…";
-  const sentThumb = imageAttachment?.data_url;
   imageAttachment = null;
   imagePreview.hidden = true;
   imagePreview.innerHTML = "";
@@ -450,6 +485,7 @@ async function submitAsk() {
         "Health analysis — observational / non-prescriptive (not a care plan).",
     });
     if (data.chart_hints?.length) {
+      await refreshMetricOptions();
       document.getElementById("chart-metric").value = data.chart_hints[0];
       refreshChart();
     }
@@ -460,7 +496,6 @@ async function submitAsk() {
     directiveBtn.disabled = false;
     askBtn.textContent = "Ask";
   }
-  void sentThumb;
 }
 
 form.addEventListener("submit", async (event) => {
@@ -520,7 +555,7 @@ async function restoreChatSession() {
     thread.hidden = false;
     threadLog.innerHTML = "";
     for (const m of msgs) {
-      appendBubble(m.role, m.content);
+      appendBubble(m.role, m.content, { thumb: m.attachments?.[0]?.thumb });
     }
   } catch {
     /* ignore restore errors */
@@ -559,8 +594,12 @@ async function refreshSources() {
         const state = s.integration_state || s.mode || "unknown";
         const stale = s.stale ? " · stale" : "";
         const err = s.last_error ? ` · err: ${s.last_error.code}` : "";
-        return `<li><strong>${s.label || s.source_id}</strong>
-          <span>${s.enabled ? "on" : "off"} · ${state}${stale}${err}</span>
+        const toggle =
+          s.source_id === "manual"
+            ? ""
+            : `<input type="checkbox" class="source-toggle" data-source-id="${escapeHtml(s.source_id)}" aria-label="Enable ${escapeHtml(s.label || s.source_id)}" ${s.enabled ? "checked" : ""} />`;
+        return `<li><strong>${toggle} ${escapeHtml(s.label || s.source_id)}</strong>
+          <span>${s.enabled ? "on" : "off"} · ${escapeHtml(state)}${stale}${escapeHtml(err)}</span>
           <span class="muted">last ok: ${fmtTime(s.last_success_at)}</span></li>`;
       })
       .join("");
@@ -601,8 +640,7 @@ async function refreshGoogleScaffoldStatuses() {
     if (calEl) {
       const res = await fetch("/api/google/calendar/status");
       const data = await res.json();
-      calEl.textContent = `${data.integration_state}: ${data.detail}` +
-        (data.auth_url ? ` · auth ready` : "");
+      calEl.textContent = `${data.integration_state}: ${data.detail}`;
     }
   } catch (err) {
     if (calEl) calEl.textContent = String(err);
@@ -611,113 +649,272 @@ async function refreshGoogleScaffoldStatuses() {
     if (healthEl) {
       const res = await fetch("/api/google/health/status");
       const data = await res.json();
-      healthEl.textContent = `${data.integration_state}: ${data.detail}` +
-        (data.auth_url ? ` · auth ready` : "");
+      healthEl.textContent = `${data.integration_state}: ${data.detail}`;
     }
   } catch (err) {
     if (healthEl) healthEl.textContent = String(err);
   }
 }
 
+function currentPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error("no location support"));
+    navigator.geolocation.getCurrentPosition((p) => resolve(p.coords), reject, {
+      maximumAge: 30 * 60 * 1000,
+      timeout: 8000,
+    });
+  });
+}
+
+async function fetchEnvironment() {
+  const consent = await (await fetch("/api/geo/status")).json();
+  if (consent.enabled) {
+    try {
+      const { latitude, longitude } = await currentPosition();
+      const res = await fetch("/api/environment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        // Two decimals is about 1 km; the exact position never leaves the browser.
+        body: JSON.stringify({ lat: +latitude.toFixed(2), lon: +longitude.toFixed(2) }),
+      });
+      if (res.ok) return res.json();
+    } catch {
+      /* fall back to the default city */
+    }
+  }
+  return (await fetch("/api/environment")).json();
+}
+
 async function refreshEnvironment() {
   const pre = document.getElementById("env-pre");
   try {
-    const res = await fetch("/api/environment");
-    const data = await res.json();
-    pre.textContent = JSON.stringify(
-      {
-        mode: data.mode,
-        source: data.source,
-        weather: data.weather,
-        aqi: data.aqi,
-        detail: data.detail,
-      },
-      null,
-      2
-    );
+    const data = await fetchEnvironment();
+    const place =
+      data.location?.precision === "rounded_1km" ? "your area" : "default city, not your location";
+    pre.textContent = data.weather
+      ? [
+          `${data.weather.temp_c} °C, wind ${data.weather.wind_kmh} km/h (${data.weather.conditions})`,
+          `US AQI ${data.aqi?.us_aqi ?? "unknown"} (${data.aqi?.category ?? "—"})`,
+          `${data.mode} · ${data.source} · ${place}`,
+          `${fmtTime(data.fetched_at)} · ${data.detail}`,
+        ].join("\n")
+      : `${data.mode}: ${data.detail}`;
   } catch (err) {
     pre.textContent = String(err);
   }
+}
+
+function alertLine(a) {
+  return `${a.metric} ${a.value} (threshold ${a.threshold}) · ${a.source || "unknown source"} · ${
+    a.observed_day || fmtTime(a.timestamp)
+  } · ${a.caveat}`;
 }
 
 async function refreshAlertsGoals() {
   const pre = document.getElementById("alerts-pre");
+  const banner = document.getElementById("alert-banner");
   try {
-    const [alertsRes, goalsRes] = await Promise.all([
-      fetch("/api/alerts"),
-      fetch("/api/goals"),
+    const evalRes = await fetch("/api/alerts/evaluate", { method: "POST" });
+    if (!evalRes.ok) throw new Error(`alerts ${evalRes.status}`);
+    const [alerts, rules] = await Promise.all([
+      fetch("/api/alerts").then((r) => r.json()),
+      fetch("/api/alerts/rules").then((r) => r.json()),
     ]);
-    const alerts = alertsRes.ok ? await alertsRes.json() : { error: alertsRes.status };
-    const goals = goalsRes.ok ? await goalsRes.json() : { error: goalsRes.status };
-    pre.textContent = JSON.stringify({ alerts, goals }, null, 2);
+    const active = alerts.active || [];
+    const critical = active.filter((a) => a.severity === "critical");
+    banner.hidden = !critical.length;
+    banner.textContent = critical.length
+      ? `Critical alert: ${critical.map(alertLine).join(" | ")}`
+      : "";
+    pre.textContent = active.length
+      ? active.map((a) => `[${a.severity}] ${alertLine(a)}`).join("\n")
+      : "No active alerts.";
+    document.getElementById("alert-history").textContent =
+      (alerts.history || []).map((a) => `[${a.severity}] ${alertLine(a)}`).join("\n") ||
+      "No alerts yet.";
+    document.getElementById("alert-rule-list").innerHTML = (rules.rules || [])
+      .map(
+        (r) => `<li>
+          <label><input type="checkbox" class="rule-toggle" data-rule-id="${escapeHtml(r.rule_id)}" ${
+            r.enabled ? "checked" : ""
+          } /> ${escapeHtml(r.metric)} ${escapeHtml(r.op.replaceAll("_", " "))} ${escapeHtml(r.value)} · ${escapeHtml(r.severity)}</label>
+          <button type="button" class="ghost rule-edit" data-rule='${escapeHtml(JSON.stringify(r)).replaceAll("'", "&#39;")}'>Edit</button>
+        </li>`
+      )
+      .join("");
   } catch (err) {
     pre.textContent = String(err);
   }
 }
 
+document.getElementById("source-list").addEventListener("change", async (ev) => {
+  const box = ev.target.closest(".source-toggle");
+  if (!box) return;
+  await fetch(`/api/sources/${encodeURIComponent(box.dataset.sourceId)}/enable`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: box.checked }),
+  });
+  await refreshSources();
+});
+
+const alertRuleList = document.getElementById("alert-rule-list");
+
+alertRuleList.addEventListener("change", async (ev) => {
+  const box = ev.target.closest(".rule-toggle");
+  if (!box) return;
+  await fetch(`/api/alerts/rules/${encodeURIComponent(box.dataset.ruleId)}/enable`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: box.checked }),
+  });
+  await refreshAlertsGoals();
+});
+
+alertRuleList.addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".rule-edit");
+  if (!btn) return;
+  const rule = JSON.parse(btn.dataset.rule);
+  document.getElementById("rule-id").value = rule.rule_id;
+  document.getElementById("rule-metric").value = rule.metric;
+  document.getElementById("rule-op").value = rule.op;
+  document.getElementById("rule-value").value = rule.value;
+  document.getElementById("rule-severity").value = rule.severity;
+});
+
+document.getElementById("alert-rule-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const hint = document.getElementById("alert-rule-hint");
+  const metric = document.getElementById("rule-metric").value.trim();
+  const res = await fetch("/api/alerts/rules", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      rule_id: document.getElementById("rule-id").value || `custom_${metric}_${Date.now()}`,
+      metric,
+      op: document.getElementById("rule-op").value,
+      value: Number(document.getElementById("rule-value").value),
+      severity: document.getElementById("rule-severity").value,
+    }),
+  });
+  hint.textContent = res.ok ? "Rule saved." : `Could not save the rule (${res.status}).`;
+  if (!res.ok) return;
+  ev.target.reset();
+  document.getElementById("rule-id").value = "";
+  await refreshAlertsGoals();
+});
+
 let chartHorizon = "month";
+
+const CHART = { w: 320, h: 140, pad: 12 };
+const SERIES_COLORS = ["#0f3d32", "#3b6ea8"];
+
+function pointTime(p) {
+  // Daily points share a date; plotting by date leaves real gaps visible.
+  return typeof p.x === "string" ? Date.parse(`${p.x}T12:00:00`) : Number(p.x) * 1000;
+}
+
+function pointLabel(name, p) {
+  const day = typeof p.x === "string" ? p.x : fmtTime(p.x);
+  return `${name}: ${p.y} on ${day} · source ${p.source || "unknown"} · ${fmtTime(p.timestamp)}`;
+}
+
+/** Draws one series on its own vertical scale; the line breaks at missing days. */
+function drawSeries(series, index, scaleX, bands) {
+  const { h, pad } = CHART;
+  const points = series.points || [];
+  const values = [...points.map((p) => Number(p.y)), ...bands];
+  if (!points.length) return "";
+  const min = Math.min(...values);
+  const span = Math.max(...values) - min || 1;
+  const scaleY = (v) => h - pad - ((v - min) / span) * (h - pad * 2);
+  const color = SERIES_COLORS[index];
+  const dayMs = 36 * 3600 * 1000;
+  const runs = [];
+  points.forEach((p, i) => {
+    const gap = i > 0 && pointTime(p) - pointTime(points[i - 1]) > dayMs;
+    if (!i || gap) runs.push([]);
+    runs[runs.length - 1].push(p);
+  });
+  const xy = (p) => `${scaleX(pointTime(p)).toFixed(1)},${scaleY(Number(p.y)).toFixed(1)}`;
+  const lines = runs
+    .map((run) => `<polyline fill="none" stroke="${color}" stroke-width="2" points="${run.map(xy).join(" ")}" />`)
+    .join("");
+  const gaps = runs
+    .slice(1)
+    .map((run, i) => {
+      const [x1, y1] = xy(runs[i][runs[i].length - 1]).split(",");
+      const [x2, y2] = xy(run[0]).split(",");
+      return `<line class="chart-gap" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-opacity="0.35" stroke-dasharray="2 4"><title>No data between these points</title></line>`;
+    })
+    .join("");
+  const targets = bands
+    .map((v) => `<line x1="${pad}" y1="${scaleY(v)}" x2="${CHART.w - pad}" y2="${scaleY(v)}" stroke="#c45c26" stroke-width="1.5" stroke-dasharray="4 3"><title>Goal target ${escapeHtml(v)}</title></line>`)
+    .join("");
+  const dots = points
+    .map((p) => {
+      const [x, y] = xy(p).split(",");
+      const label = escapeHtml(pointLabel(series.label, p));
+      return `<circle class="chart-point" tabindex="0" cx="${x}" cy="${y}" r="3.5" fill="${index ? color : "#c45c26"}" data-label="${label}"><title>${label}</title></circle>`;
+    })
+    .join("");
+  return targets + gaps + lines + dots;
+}
 
 function renderChart(spec, meta = {}) {
   const svg = document.getElementById("chart-svg");
   const note = document.getElementById("chart-note");
   const bandsEl = document.getElementById("chart-bands");
-  const series = (spec.series && spec.series[0] && spec.series[0].points) || [];
+  const all = (spec.series || []).slice(0, 2);
   const missing = spec.missing || meta.missing || [];
-  note.textContent =
-    [
-      spec.source_note,
-      missing.length ? `Missing: ${missing.join(", ")}` : "",
-      (meta.stale_sources || []).length
-        ? `Stale: ${(meta.stale_sources || []).map((s) => s.source_id).join(", ")}`
-        : "",
-    ]
-      .filter(Boolean)
-      .join(" · ") || "";
-  const bands = spec.goal_bands || meta.goal_bands || [];
-  if (bandsEl) {
-    bandsEl.textContent = bands.length
-      ? "Goal bands: " +
-        bands
-          .map((b) => `${b.title || b.goal_id || b.metric}@${b.target}`)
-          .join("; ")
-      : "No goal bands for this metric.";
-  }
-  if (!series.length) {
-    svg.innerHTML = `<text x="12" y="70" fill="#1a2421" font-size="12">No points for ${
-      spec.metric || "metric"
-    } (${chartHorizon})</text>`;
+  const missingDays = meta.missing_days || [];
+  const stale = meta.stale_sources || [];
+  document.getElementById("chart-point").textContent = "";
+  note.textContent = [
+    all.length > 1 ? `Green: ${all[0].label}. Blue: ${all[1].label}.` : "",
+    spec.source_note,
+    missing.length ? `Missing: ${missing.join(", ")}` : "",
+    missingDays.length ? `${missingDays.length} day(s) without data, shown as dashed gaps` : "",
+    stale.length ? `Stale: ${stale.map((s) => s.source_id).join(", ")}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const bands = spec.goal_bands || [];
+  bandsEl.textContent = bands.length
+    ? "Goal bands: " + bands.map((b) => `${b.title || b.goal_id || b.metric}@${b.target}`).join("; ")
+    : "No goal bands for this metric.";
+  const times = all.flatMap((s) => (s.points || []).map(pointTime));
+  if (!times.length) {
+    svg.innerHTML = `<text x="12" y="70" fill="#1a2421" font-size="12">No points for ${escapeHtml(
+      spec.metric || spec.title || "metric"
+    )} (${escapeHtml(chartHorizon)})</text>`;
     return;
   }
-  const ys = series.map((p) => Number(p.y));
-  const bandYs = bands.map((b) => Number(b.target)).filter((n) => !Number.isNaN(n));
-  const minY = Math.min(...ys, ...(bandYs.length ? bandYs : ys));
-  const maxY = Math.max(...ys, ...(bandYs.length ? bandYs : ys));
-  const pad = 12;
-  const w = 320;
-  const h = 140;
-  const span = maxY - minY || 1;
-  const coords = series.map((p, i) => {
-    const x = pad + (i / Math.max(1, series.length - 1)) * (w - pad * 2);
-    const y = h - pad - ((Number(p.y) - minY) / span) * (h - pad * 2);
-    return `${x},${y}`;
+  const first = Math.min(...times);
+  const range = Math.max(...times) - first || 1;
+  const scaleX = (t) => CHART.pad + ((t - first) / range) * (CHART.w - CHART.pad * 2);
+  const targets = bands.map((b) => Number(b.target)).filter((n) => !Number.isNaN(n));
+  svg.innerHTML = all.map((s, i) => drawSeries(s, i, scaleX, i ? [] : targets)).join("");
+}
+
+for (const type of ["click", "focusin"]) {
+  document.getElementById("chart-svg").addEventListener(type, (ev) => {
+    const label = ev.target.dataset?.label;
+    if (label) document.getElementById("chart-point").textContent = label;
   });
-  const bandLines = bandYs
-    .map((target) => {
-      const y = h - pad - ((target - minY) / span) * (h - pad * 2);
-      return `<line x1="${pad}" y1="${y}" x2="${w - pad}" y2="${y}" stroke="#c45c26" stroke-width="1.5" stroke-dasharray="4 3" />`;
-    })
-    .join("");
-  svg.innerHTML = `
-    ${bandLines}
-    <polyline fill="none" stroke="#0f3d32" stroke-width="2"
-      points="${coords.join(" ")}" />
-    ${coords
-      .map((c) => {
-        const [x, y] = c.split(",");
-        return `<circle cx="${x}" cy="${y}" r="2.5" fill="#c45c26" />`;
-      })
-      .join("")}
-  `;
+}
+
+async function refreshMetricOptions() {
+  const { metrics = [] } = await (await fetch("/api/metrics")).json();
+  const names = metrics.filter((m) => m !== "calendar_event");
+  for (const [id, first] of [["chart-metric", null], ["chart-compare", "nothing"]]) {
+    const select = document.getElementById(id);
+    const known = [...select.options].map((o) => o.value);
+    for (const name of names) {
+      if (!known.includes(name)) select.add(new Option(name, name));
+    }
+    if (first && !select.options.length) select.add(new Option(first, ""));
+  }
 }
 
 async function refreshChart() {
@@ -727,7 +924,15 @@ async function refreshChart() {
     explainEl.hidden = true;
     explainEl.textContent = "";
   }
+  const other = document.getElementById("chart-compare").value;
   try {
+    if (other) {
+      const params = new URLSearchParams({ metric_a: metric, metric_b: other });
+      const res = await fetch(`/api/charts/compare?${params}`);
+      if (!res.ok) throw new Error(`compare ${res.status}`);
+      renderChart(await res.json());
+      return;
+    }
     const res = await fetch(
       `/api/progress/${encodeURIComponent(metric)}?horizon=${encodeURIComponent(chartHorizon)}`
     );
@@ -740,6 +945,7 @@ async function refreshChart() {
 }
 
 async function refreshDashboard() {
+  await refreshMetricOptions().catch(() => {});
   await Promise.all([refreshSources(), refreshEnvironment(), refreshAlertsGoals(), refreshChart()]);
 }
 
@@ -798,6 +1004,19 @@ function fillTaskGoalSelect() {
   else if (selectedGoalId) sel.value = selectedGoalId;
 }
 
+/** A goal cannot sit under itself or one of its own descendants. */
+function fillParentSelect(goal) {
+  const blocked = new Set([goal.id]);
+  for (const g of goalFlatCache) if (blocked.has(g.parent_goal_id)) blocked.add(g.id);
+  document.getElementById("goal-edit-parent").innerHTML =
+    `<option value="">None (top level)</option>` +
+    goalFlatCache
+      .filter((g) => !blocked.has(g.id))
+      .map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.title)}</option>`)
+      .join("");
+  document.getElementById("goal-edit-parent").value = goal.parent_goal_id || "";
+}
+
 function openGoalEditor(goal) {
   selectedGoalId = goal.id;
   document.getElementById("goal-editor-empty").hidden = true;
@@ -808,6 +1027,13 @@ function openGoalEditor(goal) {
   document.getElementById("goal-edit-description").value = goal.description || "";
   document.getElementById("goal-edit-metric").value = goal.metric || "";
   document.getElementById("goal-edit-criteria").value = goal.success_criteria || "";
+  document.getElementById("goal-edit-target").value = goal.target ?? "";
+  document.getElementById("goal-edit-unit").value = goal.unit || "";
+  document.getElementById("goal-edit-direction").value = goal.direction || "";
+  document.getElementById("goal-edit-type").value = goal.goal_type || "outcome";
+  document.getElementById("goal-edit-status").value = goal.status || "in_progress";
+  document.getElementById("goal-edit-timeframe").value = goal.timeframe || "";
+  fillParentSelect(goal);
   document.getElementById("goal-editor-hint").textContent = "";
   document.querySelectorAll(".goal-node").forEach((btn) => {
     btn.classList.toggle("is-selected", btn.dataset.goalId === goal.id);
@@ -948,6 +1174,16 @@ document.getElementById("goal-editor")?.addEventListener("submit", async (ev) =>
     description: document.getElementById("goal-edit-description").value.trim(),
     metric: document.getElementById("goal-edit-metric").value.trim() || null,
     success_criteria: document.getElementById("goal-edit-criteria").value.trim() || null,
+    target:
+      document.getElementById("goal-edit-target").value === ""
+        ? null
+        : Number(document.getElementById("goal-edit-target").value),
+    unit: document.getElementById("goal-edit-unit").value.trim() || null,
+    direction: document.getElementById("goal-edit-direction").value || null,
+    goal_type: document.getElementById("goal-edit-type").value,
+    status: document.getElementById("goal-edit-status").value,
+    timeframe: document.getElementById("goal-edit-timeframe").value.trim() || null,
+    parent_goal_id: document.getElementById("goal-edit-parent").value || null,
   };
   const res = await fetch(`/api/goal-graph/goals/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -1045,7 +1281,7 @@ document.getElementById("suggestion-list")?.addEventListener("click", async (ev)
     console.warn("decide failed", res.status);
     return;
   }
-  await Promise.all([refreshSuggestions(), refreshTaskList()]);
+  await refreshGoalsUi();
 });
 
 document.getElementById("goal-refresh-btn")?.addEventListener("click", refreshGoalsUi);
@@ -1091,6 +1327,7 @@ document.getElementById("sync-now-btn").addEventListener("click", async () => {
 });
 
 document.getElementById("chart-metric").addEventListener("change", refreshChart);
+document.getElementById("chart-compare").addEventListener("change", refreshChart);
 
 document.querySelectorAll(".horizon-btn").forEach((btn) => {
   btn.addEventListener("click", async () => {
@@ -1177,11 +1414,12 @@ async function googleAuthCheck(kind) {
   try {
     const res = await fetch(`/api/google/${kind}/auth`);
     const data = await res.json();
-    el.textContent = `${data.integration_state}: ${data.detail}` +
-      (data.auth_url ? ` auth_url=${data.auth_url}` : "");
-    if (data.auth_url && data.integration_state === "configured") {
-      // Do not auto-navigate; operator opens auth_url intentionally
-      el.textContent += " — open auth_url in browser when ready.";
+    el.textContent = `${data.integration_state}: ${data.detail}`;
+    if (data.auth_url) {
+      const link = document.createElement("a");
+      link.href = data.auth_url;
+      link.textContent = " Continue to Google";
+      el.appendChild(link);
     }
   } catch (err) {
     el.textContent = String(err);
@@ -1214,6 +1452,7 @@ document.getElementById("google-health-pull-btn")?.addEventListener("click", asy
     const res = await fetch("/api/google/health/pull", { method: "POST" });
     const data = await res.json();
     el.textContent = `${data.mode}: ${data.detail}`;
+    if (data.ok) await refreshDashboard();
   } catch (err) {
     el.textContent = String(err);
   }
@@ -1263,6 +1502,13 @@ function showFitindexDraft(draft) {
     proposed.body_fat_pct ?? "";
   document.getElementById("fitindex-edit-day").value = proposed.day || "";
   document.getElementById("fitindex-edit-notes").value = proposed.notes || "";
+  const earlier = proposed.earlier_rows || [];
+  document.getElementById("fitindex-earlier").textContent = earlier.length
+    ? `Confirm also saves ${earlier.length} earlier row(s):\n` +
+      earlier
+        .map((r) => `${r.day || "no date"}: ${r.weight_kg ?? "—"} kg, ${r.body_fat_pct ?? "—"}% body fat`)
+        .join("\n")
+    : "";
   panel.hidden = false;
   document.getElementById("fitindex-review-hint").textContent =
     "Edit if needed, then Confirm save. Nothing is stored until you confirm.";
@@ -1504,6 +1750,7 @@ document.getElementById("geo-consent-toggle")?.addEventListener("change", async 
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || res.status);
     el.textContent = `${data.enabled ? "enabled" : "disabled"} · ${data.detail || ""}`;
+    await refreshEnvironment();
   } catch (err) {
     ev.target.checked = !enabled;
     el.textContent = String(err);

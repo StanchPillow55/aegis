@@ -24,6 +24,8 @@
     </nav>
   </header>
 
+  <p id="alert-banner" class="alert-banner" role="alert" hidden></p>
+
   <main class="hero" id="composer">
     <h1 class="brand-hero">aegis</h1>
     <p class="lede">One place to journal today’s update, ask follow-ups, and pin page context for the agent.</p>
@@ -128,9 +130,39 @@
         <h3>Environment</h3>
         <pre id="env-pre" class="panel-pre"></pre>
       </div>
-      <div data-pin-id="alerts-goals" data-pin-label="Alerts &amp; goals">
-        <h3>Alerts &amp; goals</h3>
+      <div data-pin-id="alerts-goals" data-pin-label="Alerts">
+        <h3>Alerts</h3>
         <pre id="alerts-pre" class="panel-pre"></pre>
+        <details>
+          <summary>Alert history</summary>
+          <pre id="alert-history" class="panel-pre"></pre>
+        </details>
+        <details>
+          <summary>Alert rules</summary>
+          <ul id="alert-rule-list" class="rule-list"></ul>
+          <form id="alert-rule-form" class="goal-editor">
+            <input type="hidden" id="rule-id" />
+            <label>Metric <input id="rule-metric" placeholder="e.g. resting_hr" required /></label>
+            <label>Condition
+              <select id="rule-op">
+                <option value="&gt;">above</option>
+                <option value="&lt;">below</option>
+                <option value="pct_above_baseline">% above baseline</option>
+                <option value="pct_below_baseline">% below baseline</option>
+              </select>
+            </label>
+            <label>Threshold <input id="rule-value" type="number" step="any" required /></label>
+            <label>Severity
+              <select id="rule-severity">
+                <option value="info">info</option>
+                <option value="warning" selected>warning</option>
+                <option value="critical">critical</option>
+              </select>
+            </label>
+            <button type="submit">Save rule</button>
+            <p id="alert-rule-hint" class="hint"></p>
+          </form>
+        </details>
       </div>
     </div>
 
@@ -146,6 +178,10 @@
             <option value="weight_kg">weight_kg</option>
           </select>
         </label>
+        <label class="chart-metric-label">
+          Compare with
+          <select id="chart-compare"><option value="">nothing</option></select>
+        </label>
       </div>
       <div class="horizon-views" role="tablist" aria-label="Chart horizon">
         <button type="button" class="horizon-btn" data-horizon="today">Today</button>
@@ -155,6 +191,7 @@
         <button type="button" class="horizon-btn" data-horizon="all">All</button>
       </div>
       <svg id="chart-svg" viewBox="0 0 320 140" role="img" aria-label="Metric trend chart"></svg>
+      <p id="chart-point" class="hint" aria-live="polite"></p>
       <p id="chart-note" class="hint"></p>
       <p id="chart-bands" class="hint"></p>
       <p id="chart-explain" class="progress-explain" hidden></p>
@@ -194,6 +231,29 @@
           <label>Title <input id="goal-edit-title" required /></label>
           <label>Description <textarea id="goal-edit-description" rows="3"></textarea></label>
           <label>Metric <input id="goal-edit-metric" /></label>
+          <label>Target <input id="goal-edit-target" type="number" step="any" /></label>
+          <label>Unit <input id="goal-edit-unit" /></label>
+          <label>Direction
+            <select id="goal-edit-direction">
+              <option value="">Not set</option>
+              <option value="increase">Increase</option>
+              <option value="decrease">Decrease</option>
+              <option value="maintain">Maintain</option>
+              <option value="achieve">Achieve</option>
+              <option value="avoid">Avoid</option>
+            </select>
+          </label>
+          <label>Timeframe <input id="goal-edit-timeframe" placeholder="e.g. by June 2027" /></label>
+          <label>Type <select id="goal-edit-type"><option value="outcome">Outcome</option><option value="process">Process</option><option value="maintenance">Maintenance</option><option value="habit">Habit</option><option value="project">Project</option></select></label>
+          <label>Status
+            <select id="goal-edit-status">
+              <option value="in_progress">In progress</option>
+              <option value="paused">Paused</option>
+              <option value="completed">Completed</option>
+              <option value="abandoned">Abandoned</option>
+            </select>
+          </label>
+          <label>Parent goal <select id="goal-edit-parent"></select></label>
           <label>Success criteria <input id="goal-edit-criteria" /></label>
           <div class="editor-actions">
             <button type="submit">Save</button>
@@ -240,22 +300,22 @@
     <div class="settings-grid">
       <div data-pin-id="google-health" data-pin-label="Google Health">
         <h3>Google Health / Takeout</h3>
-        <p class="hint">Primary metric sync. Takeout ZIP works offline. Live Google Health API OAuth is scaffolded — needs <code>GOOGLE_CLIENT_*</code>.</p>
+        <p class="hint">Primary metric sync. Takeout ZIP works offline. The live Google Health API needs <code>GOOGLE_CLIENT_*</code> in <code>.env</code>.</p>
         <p id="google-health-status" class="hint">Loading…</p>
         <div class="hitl-actions">
-          <button type="button" id="google-health-auth-btn" class="ghost">Check Health OAuth scaffold</button>
-          <button type="button" id="google-health-pull-btn" class="ghost">Try live Health pull</button>
-          <button type="button" id="google-health-revoke-btn" class="ghost">Revoke Health token</button>
+          <button type="button" id="google-health-auth-btn" class="ghost">Sign in to Google Health</button>
+          <button type="button" id="google-health-pull-btn" class="ghost">Pull last 30 days</button>
+          <button type="button" id="google-health-revoke-btn" class="ghost">Sign out of Google Health</button>
         </div>
       </div>
       <div data-pin-id="google-calendar" data-pin-label="Google Calendar">
         <h3>Google Calendar (read-only OAuth)</h3>
-        <p class="hint">Intended live calendar path. Fixture events work without secrets.</p>
+        <p class="hint">Sample events are used until you sign in.</p>
         <p id="google-calendar-status" class="hint">Loading…</p>
         <div class="hitl-actions">
-          <button type="button" id="google-calendar-auth-btn" class="ghost">Check Calendar OAuth scaffold</button>
+          <button type="button" id="google-calendar-auth-btn" class="ghost">Sign in to Google Calendar</button>
           <button type="button" id="google-calendar-events-btn" class="ghost">Fetch live events</button>
-          <button type="button" id="google-calendar-revoke-btn" class="ghost">Revoke Calendar token</button>
+          <button type="button" id="google-calendar-revoke-btn" class="ghost">Sign out of Google Calendar</button>
         </div>
       </div>
       <div data-pin-id="fitbit" data-pin-label="Fitbit legacy fixture">
@@ -272,7 +332,7 @@
           <input type="checkbox" id="geo-consent-toggle" />
           Enable device location (opt-in)
         </label>
-        <p class="hint">Default off. Preference only — coordinates are not stored on the server and never sent to a cloud LLM.</p>
+        <p class="hint">Default off. When on, your position rounded to about 1 km is used to ask Open-Meteo for local weather. It is not stored and never sent to a cloud LLM.</p>
         <button type="button" id="geo-revoke-btn" class="ghost">Revoke</button>
       </div>
       <div data-pin-id="fitindex" data-pin-label="FITINDEX review">
@@ -297,6 +357,7 @@
             <button type="button" id="fitindex-confirm-btn">Confirm save</button>
             <button type="button" id="fitindex-discard-btn" class="ghost">Discard</button>
           </div>
+          <pre id="fitindex-earlier" class="import-summary"></pre>
           <p id="fitindex-review-hint" class="hint"></p>
         </div>
       </div>
@@ -331,7 +392,7 @@
       </div>
       <div data-pin-id="backup" data-pin-label="Local backup">
         <h3>Local backup / restore</h3>
-        <p class="hint">Offline zip of SQLite DBs on this host. Restore overwrites local data files — restart <code>make os-dev</code> after restore.</p>
+        <p class="hint">Offline zip of SQLite DBs on this host. Restore overwrites local data files — restart <code>make os-dev</code> after restore. Google sign-ins are not included.</p>
         <div class="hitl-actions">
           <a id="backup-export-link" class="ghost" href="/api/backup/export">Download backup</a>
           <button type="button" id="backup-restore-btn" class="ghost">Restore from ZIP</button>
