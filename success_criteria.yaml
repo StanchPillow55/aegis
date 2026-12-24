@@ -5,7 +5,7 @@ meta:
     living evidence-backed goal system. Canonical spec: docs/PRODUCT_SPEC.md;
     Goal Graph: docs/GOAL_GRAPH.md. `pass: true` means the listed verify command
     succeeded — NOT always live/E2E product completion. Maturity tiers live in
-    docs/SC_MATURITY.md (Goal Graph revision 2026-09-08).
+    docs/SC_MATURITY.md.
   maturity_doc: docs/SC_MATURITY.md
   implementation_plan: docs/IMPLEMENTATION_PLAN.md
   goal_graph_doc: docs/GOAL_GRAPH.md

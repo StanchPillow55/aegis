@@ -33,11 +33,7 @@ os-dev:
 	@echo ""
 	@echo "=== aegis dev server ==="
 	@echo "URL:  http://$(DEV_HOST):$(DEV_PORT)/   (port $(DEV_PORT) is required)"
-	@echo "NOTE: 127.0.0.1 means THIS machine only."
-	@echo "      If this shell is a Cloud Agent/VM, your laptop browser's 127.0.0.1"
-	@echo "      is a different computer and will show ERR_CONNECTION_REFUSED."
-	@echo "      Run on your M2 host for local Chrome, or use Tailscale (docs/TAILSCALE.md)."
-	@echo "      Override bind: make os-dev DEV_HOST=0.0.0.0"
+	@echo "This address works on this machine only. Other devices: docs/TAILSCALE.md"
 	@echo "========================"
 	@echo ""
 	python3 -m uvicorn backend.main:app --host $(DEV_HOST) --port $(DEV_PORT) --reload

@@ -1,7 +1,7 @@
 # aegis Product Specification
 
 **Canonical product + architecture spec** (do not fork parallel specs).  
-**Status date:** 2026-09-08  
+**Status date:** 2026-12-24  
 **DoD:** `success_criteria.yaml`  
 **Handoff:** `AGENT_HANDOFF.md`  
 **Goal Graph:** `docs/GOAL_GRAPH.md`  
@@ -76,68 +76,41 @@ Dashboard and directive surfaces select signals from:
 
 ---
 
-## 3. Repository audit vs “reported” functionality (critical)
+## 3. Decisions
 
-This repository was audited on 2026-09-07 against the expanded feature list.
-
-**Verified in this tree today**
-
-- Text → structured intake → local scores → memory hits → daily directive
-- FastAPI `/health`, `/api/intake`, `/api/directive`, `/api/logs/recent`
-- SQLite hashing-vector memory (`backend/providers/memory.py`)
-- Heuristic + optional Ollama text extraction
-- Temporary scores: readiness / sleep / soreness / diet
-- Simple text UI with Dictate button + Speak checkbox
-- OS foundation success criteria `pass: true`
-- Automated tests: **14 passed** (`make os-test`) — *not* 48/48 in this repo
-
-**Listed as “current reported functionality” in planning input, but NOT present in this repository**
-
-Fitbit OAuth; Google Fit / Takeout ZIP; FITINDEX CSV; chat UI; image attachments / thumbnails; Ollama `llava`; `AIContextProvider`; dashboard context; `dateparser`; Open-Meteo; geocoding / travel detection; health-log schema beyond intake logs; alert system; goals; Grafana-style dashboard; PWA; Tailscale docs; `make dev`; 48/48 tests.
-
-Treat those items as **Planned product requirements**, not as implemented facts for this tree, until code + verify commands exist here.
-
-> Passing automated tests only proves the **current suite** is green. It is **not** proof the full product specification is complete.
+- The current FastAPI, SQLite and static-page code is the product. `legacy-aegis` is a read-only
+  archive of an earlier prototype (React and Vite); its useful parts were ported, its interface was not.
+- SQLite search replaces Chroma, and local OpenTelemetry replaces Sentry.
+- Google Fit's API is closed to new apps, so live sync uses the Google Health API.
 
 ---
 
-## 4. Status table (this repository)
+## 4. Status
 
-Legend: **IT** = Implemented & tested · **IL** = Implemented but limited/incomplete · **P** = Planned · **B** = Blocked · **NV** = Not verified in this tree
+"Mocks" means the code is complete and tested against simulated responses, not the real service.
 
-| Area | Status | Notes |
-|---|---|---|
-| Local FastAPI boot + health | IT | `tests/test_health.py` |
-| Text intake → `IntakeResult` | IT | Heuristic always; Ollama optional |
-| Daily directive string | IT | Rule-based composer |
-| Sleep / diet scorers | IT | Deterministic; diet blends Macro Pool when protein_g present |
-| Readiness / soreness scorers | IL | **Transitional labels**; not canonical contract |
-| Front-rack score | IT | Canonical scorer |
-| Workout-preparation score | IT | Canonical scorer |
-| Overall health/fitness score | IT | Blend of four canonical scores |
-| SQLite log store | IT | Restart durability + schema_version proven (Slice 0) |
-| Memory retrieval | IL | Dedup + exclude-self + today/history/conflicts wired; relevance still basic |
-| Evidence provenance | IT | source / recorded_at / quality / extractor / content_hash |
-| Safety disclaimer | IT | API + UI (MVP-DISCLAIMER-01); PHC-SAFETY-01 covered |
-| WOD negotiation | IT | as_prescribed / scaled / substituted / deferred |
-| Macro Pool ledger | IT | Wired into diet + canonical `macro_pool` |
-| Dictation UI control | IL | Browser API; not E2E verified |
-| Opt-in TTS | IL | Browser SpeechSynthesis when toggled |
-| Google Health / Takeout | IT / F | **Primary** metric sync (ZIP + fixture); live Health API when secrets |
-| Fitbit OAuth + metrics | F / NV | Legacy fixture only — **not primary**; no live-primary work |
-| FITINDEX CSV / OCR / manual | IT / P | CSV + OCR drafts + manual review; **no scale OAuth** |
-| Google Calendar (read-only) | F | Fixture events; live OAuth deferred |
-| Chat + image + llava | IT / P | Unified composer (Ask + directive); image preview; click-to-pin page context; llava status honest |
-| LLM metric-query tools | IT | Tools + parse_date |
-| Inline charts | IT | Spec API + SVG renderer in overview |
-| Alerts / custom thresholds | IT / P | Full API; overview panel (not full alert editor UI) |
-| Goals + confirmation | IT / P | Full API; overview panel |
-| Sync registry / staleness | IT | Registry + 24h stale + UI sync panel |
-| Geolocation + weather/AQI | IT | Geo default-off; Open-Meteo live/offline/disabled |
-| Grafana-style dashboard | P | Light overview (not full Grafana clone) |
-| PWA / Tailscale remote | IT / docs | Manifest + Tailscale security doc |
-| Automated tests | IT | **94** passed (`make os-test` / pytest) |
-| Feature merge matrix | IT | `docs/FEATURE_MERGE_MATRIX.md` |
+| Area | Status |
+|---|---|
+| Journal → evidence → signals → one directive, with WOD negotiation and macro pool | Tested |
+| Front-rack, Sleep, Diet, Workout-preparation and Overall scores | Tested |
+| Provenance, durable storage, duplicate-free imports | Tested |
+| Google Takeout: every metric in 6.1, CSV and JSON | Tested on synthetic files; not on a real export |
+| Google Health API: every metric in 6.1 except stress, which it does not offer | Mocks |
+| Google Calendar, read-only | Mocks; sample events until signed in |
+| Google token encryption, refresh and revoke | Mocks |
+| FITINDEX CSV (all rows) and manual entry with review | Tested on synthetic files |
+| FITINDEX screenshots, chat images | Needs local `llava`; mocks |
+| Weather and air quality with cache; opt-in location | Tested with mocks |
+| Background and on-demand sync, retries, 24-hour staleness | Tested |
+| Health questions in section 8, with dates, sources and limits | Tested; rewording by a local model uses mocks |
+| Charts: ranges, tooltips, goal lines, gaps, comparison | Tested; checked in a browser |
+| Alerts: defaults, custom rules, severity, history, critical banner | Tested; checked in a browser |
+| Goal Graph with reviewed suggestions | Tested; checked in a browser |
+| Access token for other devices | Tested; not tried over Tailscale |
+| Installable page (PWA) | Files served; install not tried on a device |
+| Dictation and spoken directive | Browser features; not tested |
+| Fitbit | Legacy fixture only |
+| Generic file drop (6.5) | Not built; each import has its own upload |
 
 ---
 
@@ -362,20 +335,9 @@ External connectors are adapters; core reasoning never hard-depends on them.
 
 ---
 
-## 14. Implementation order (next)
+## 14. Implementation order
 
-See **`docs/IMPLEMENTATION_PLAN.md`** + **`docs/CONNECTORS.md`** for the authoritative ordered slices and connector policy.
-
-1. Foundation slices 0–11 + feature aggregate — **done**  
-2. S1 background sync + unified composer — **done**  
-3. GL0–GL5 Goal Graph + GG-E2E/SAFETY fixtures + S2 chat persist — **done (fixture)**  
-4. **S8** Playwright Goal Graph §12 browser — **done** (opt-in)  
-5. **S5a / S5b** FITINDEX confirm + Takeout preview/provenance — **done**  
-6. **(secrets) S6** Live Google Calendar OAuth; geo consent already present  
-7. **(secrets) S5** Live Google Health API (**not Fitbit**)  
-8. **GL6 / S7** Tailscale Funnel + PWA install operator acceptance  
-
-**Dev command:** `make os-dev` (alias: `make dev`).
+See `docs/IMPLEMENTATION_PLAN.md` and `AGENT_HANDOFF.md`.
 
 ---
 
@@ -390,4 +352,4 @@ See **`docs/IMPLEMENTATION_PLAN.md`** + **`docs/CONNECTORS.md`** for the authori
 
 UI presence ≠ backend implementation ≠ live integration ≠ E2E verification.
 
-Requirements that still **lack full live/E2E coverage** (non-exhaustive): Google Health live API, Google Calendar OAuth security, FITINDEX confirm UX depth, Playwright Goal Graph §12, geolocation privacy browser path, Tailscale accept, chart/alert polish — see `PHC-*` / `GG-*` rows in `success_criteria.yaml` and `docs/CONNECTORS.md`.
+What is not yet proven live is listed in section 4 and in `docs/SC_MATURITY.md`.

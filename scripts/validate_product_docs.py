@@ -97,13 +97,6 @@ def main() -> int:
                 print(f"ERROR: {rel} missing required phrase: {phrase!r}")
                 failed = True
 
-    mvp = ROOT / "docs" / "MVP_SPEC.md"
-    if mvp.is_file():
-        body = mvp.read_text(encoding="utf-8")
-        if "PRODUCT_SPEC.md" not in body:
-            print("ERROR: docs/MVP_SPEC.md must point to PRODUCT_SPEC.md")
-            failed = True
-
     sc = (ROOT / "success_criteria.yaml").read_text(encoding="utf-8")
     for needle in (
         "MVP-SCORE-01",

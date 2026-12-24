@@ -1,53 +1,86 @@
 # aegis
 
-**Daily training-decision copilot for functional longevity** — expanding into a **local-first personal health copilot**.
+A **local-first** health and training journal for one person. You write a daily update, import your
+health data, and get one training directive that shows the evidence behind it. You can also track
+goals, set alerts and ask questions about your own data.
 
-Still centered on one evidence-bound daily training directive:
+Aegis is not a medical device and does not give medical advice. It does not diagnose or treat
+anything. Alerts and scores are observations on data that may be incomplete or out of date.
 
-`Intake → structured health data → evidence → scores → WOD/training context → directive`
+## Stack
 
-## Docs (read in order)
-1. [`docs/PRODUCT_SPEC.md`](docs/PRODUCT_SPEC.md) — canonical product + architecture spec  
-2. [`docs/GOAL_GRAPH.md`](docs/GOAL_GRAPH.md) — Goal Graph + context-aware planning  
-3. [`docs/CONNECTORS.md`](docs/CONNECTORS.md) — Google Health primary; Calendar OAuth; no Fitbit/scale OAuth  
-4. [`success_criteria.yaml`](success_criteria.yaml) — Definition of Done (automation)  
-5. [`docs/SC_MATURITY.md`](docs/SC_MATURITY.md) — verified vs fixture vs planned  
-6. [`AGENT_HANDOFF.md`](AGENT_HANDOFF.md) — current state + next slice  
-7. [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — ordered implementation slices  
-8. [`docs/FEATURE_MERGE_MATRIX.md`](docs/FEATURE_MERGE_MATRIX.md) — cross-prototype feature status  
-9. [`CLAUDE.md`](CLAUDE.md) — build contract  
+- Backend: Python 3.12, FastAPI, SQLite files in `data/`
+- Frontend: plain HTML, CSS and JavaScript in `frontend/`, served by FastAPI. There is no Node build.
+- Optional: [Ollama](https://ollama.com) for text (`llama3.2`) and images (`llava`). Without it, a
+  rule-based parser is used and images are reported as not read.
 
-## Quickstart (Apple Silicon M2 or Linux)
+## Run
+
 ```bash
-cp .env.example .env
-python3 -m pip install -r requirements.txt
-make os-test
-make os-demo
-make os-dev   # alias: make dev — http://127.0.0.1:8000/
-make os-health  # same-host proof the server is up
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env      # optional; every value has a default
+make os-dev               # http://127.0.0.1:8000/
 ```
 
-Then open **`http://127.0.0.1:8000/`** in a browser **on the same machine** that is running `make os-dev`.
+Open that address, with the port, in a browser on the same machine. For a phone or another computer,
+see [docs/TAILSCALE.md](docs/TAILSCALE.md).
 
-### Browser cannot connect? (`ERR_CONNECTION_REFUSED`)
+Until you add your own data the app loads a small sample set, labelled `fixture`.
 
-`127.0.0.1` means **this computer only**.
+## Getting data in
 
-| Where `make os-dev` runs | Where Chrome runs | Result |
-|---|---|---|
-| Your M2 Mac | Same Mac | Works at `http://127.0.0.1:8000/` |
-| Cursor Cloud Agent / remote VM | Your laptop | **Fails** — laptop localhost ≠ agent localhost |
+| Source | How |
+|---|---|
+| Google Health / Fit | Google Takeout ZIP (preview, then confirm), or the Google Health API with your own OAuth client |
+| Google Calendar | Read-only sign-in with the same OAuth client |
+| FITINDEX scale | CSV export, screenshot (needs `llava`) or manual entry; you review before anything is saved |
+| Weather and air quality | Open-Meteo, no key needed |
+| Anything else | Manual log, or the daily journal entry |
 
-Also include the port: `http://127.0.0.1:8000/` — bare `http://127.0.0.1/` hits port 80 and will refuse.
+Details and setup: [docs/CONNECTORS.md](docs/CONNECTORS.md). Backups: [docs/BACKUP.md](docs/BACKUP.md).
 
-See bug spec: [`docs/bugs/BUG-LOCALHOST-01.md`](docs/bugs/BUG-LOCALHOST-01.md).  
-Remote phone/PWA access: [`docs/TAILSCALE.md`](docs/TAILSCALE.md).
+## Test
 
-Optional: `ollama pull llama3.2`  
-Override bind for tunnels (behind auth): `make os-dev DEV_HOST=0.0.0.0`
+```bash
+make os-test                               # full suite; no network, keys or real data needed
+python3 scripts/validate_product_docs.py
+make os-demo
+```
 
-## Local-first boundary
-LLM, storage, scoring, and reasoning are local. External connectors are optional and fail soft. No cloud LLM/DB required.
+Tests use a temporary data folder and never read `.env`. Two browser tests are skipped unless you
+install Playwright and set `AEGIS_PLAYWRIGHT=1`.
 
-## Build philosophy
-Agentic loop governed by `success_criteria.yaml`. See `CLAUDE.md`.
+## Privacy and access
+
+- Health data stays in `data/`, which git ignores. No cloud model or database is used.
+- The API answers only on this machine. Other hosts must be listed in `AEGIS_ALLOWED_HOSTS` and need
+  `AEGIS_API_TOKEN`. Requests from other websites are refused.
+- Google tokens are encrypted on disk and left out of backups.
+- Location is off by default. When on, it is rounded to about 1 km, sent to Open-Meteo for weather,
+  and not stored.
+- Outside requests the app can make: Google (only after you sign in), Open-Meteo, and Google Fonts
+  from the web page. Browser dictation may send audio to the browser's maker.
+
+## Limits
+
+- Google sign-in, Google Health and Calendar sync are tested against mocked responses only. They
+  have not been run with a real account. Google classes the Health scopes as restricted, so an app
+  used beyond your own test users needs Google's review.
+- Google's API has no stress data; stress comes only from Takeout.
+- Image reading and rewording of answers need Ollama and are tested with a fake model.
+- Installing the page on an iPhone and access over Tailscale have not been tested.
+- The SQLite files are not encrypted. Use disk encryption.
+- `backend/memory`, `backend/agents`, `council` and `importer` are leftovers from an earlier cloud
+  version. The app does not use them.
+
+## Documentation
+
+- [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md): what the product must do, and what exists
+- [docs/GOAL_GRAPH.md](docs/GOAL_GRAPH.md): goals, tasks and reviewed suggestions
+- [success_criteria.yaml](success_criteria.yaml): automated acceptance checks, with their evidence
+  levels in [docs/SC_MATURITY.md](docs/SC_MATURITY.md)
+
+## License
+
+[MIT](LICENSE)

@@ -6,27 +6,41 @@ Authoritative product decisions for external health sync. Do **not** reintroduce
 
 - **Google Health / Fit Takeout (and future Google Health API)** is the **primary** wearable/metric sync path.
 - Prefer Takeout ZIP / Google Health import for historical + bulk metrics.
-- Live Google Health API can be added when credentials exist; do not block Goal Graph on it.
 
-## Calendar — Google OAuth (keep)
+## Google sign-in (Calendar and Health)
 
-- **Google Calendar read-only OAuth remains the intended live calendar path.**
-- Scaffold: `/api/google/calendar/{status,auth,callback,events,revoke}` — needs `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET`.
-- Fixture calendar events cover offline/demo; live OAuth is still the real calendar connector.
-- Do not replace Calendar with Fitbit calendar hacks.
+Both are read-only and use one OAuth client of your own:
 
-## Google Health API — live scaffold (primary with Takeout)
+1. In Google Cloud, enable the Google Calendar API and the Google Health API, and add yourself as a
+   test user.
+2. Create a web OAuth client with these redirect addresses:
+   - `http://127.0.0.1:8000/api/google/calendar/callback`
+   - `http://127.0.0.1:8000/api/google/health/callback`
+3. Put `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, restart, and sign in under Settings.
 
-- Live Fitness API OAuth scaffold: `/api/google/health/{status,auth,callback,pull,revoke}`.
-- Without secrets → `needs_credentials` (never fake authenticated).
-- With secrets but no token → `configured` + `auth_url`.
-- Bulk/historical import remains Takeout ZIP (preview→confirm).
+| | Google Calendar | Google Health API |
+|---|---|---|
+| Reads | Up to 100 upcoming events | The last 30 days, one value per day |
+| Before sign-in | Sample events, labelled | Nothing; use Takeout |
+| Code | `backend/connectors/google_oauth.py` | `backend/connectors/google_health.py` |
+
+- Each sign-in uses a single-use code that expires in 10 minutes. Access tokens refresh by themselves.
+- Signing out withdraws access at Google and deletes the local token.
+- The Health API replaces Google Fit, which is closed to new apps. Its scopes are restricted: beyond
+  your own test users, Google must review the app. It has no stress data.
+- None of this has been run with a real account; the tests use mocked responses.
+
+## Takeout
+
+Export Google Fit or Health data as a ZIP and upload it under Settings. Daily CSV totals are used
+first and JSON samples fill the gaps. A later export updates days already imported.
+JSON samples are grouped by day in this computer's time zone. Importing real data turns the sample source off.
 
 ## FITINDEX / body scale — no scale OAuth
 
 - Scale vendor OAuth has **never been used** and is **out of scope**.
 - Stick with:
-  - **CSV export** upload + user review before save
+  - **CSV export** upload (all rows, kg or lb) + user review before save
   - **Screenshot / image OCR** (local llava optional) → draft → user confirm
   - Manual metric entry
 - Do not build or fake FITINDEX/scale OAuth.

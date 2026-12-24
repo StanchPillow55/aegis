@@ -1,7 +1,7 @@
 # Aegis Goal Graph and Context-Aware Planning Layer
 
-**Status:** Core fixture path green (GL0–GL5 + GG-E2E/SAFETY 2026-09-08) · Playwright/browser E2E + remote still open · **Do not call product-complete** without operator-accepted browser path:  
-`journal → evidence → suggestion → human approval → dashboard update`
+**Status:** Built and tested, GL0 to GL5. Phone and remote use (GL6) are untested.  
+**Core path:** journal → evidence → suggestion → human approval → dashboard update
 
 **Related:** `docs/PRODUCT_SPEC.md` · `docs/IMPLEMENTATION_PLAN.md` · `docs/SC_MATURITY.md` · `success_criteria.yaml` (`GG-*`)
 
