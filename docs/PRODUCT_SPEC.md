@@ -110,7 +110,7 @@ Dashboard and directive surfaces select signals from:
 | Installable page (PWA) | Files served; install not tried on a device |
 | Dictation and spoken directive | Browser features; not tested |
 | Fitbit | Legacy fixture only |
-| Generic file drop (6.5) | Not built; each import has its own upload |
+| Generic file drop (6.5) | `POST /api/drop` stores any file up to 10 MiB in DATA_DIR/drops; no parsing, no UI; tested |
 
 ---
 

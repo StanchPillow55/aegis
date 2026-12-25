@@ -21,6 +21,7 @@ from backend.connectors.calendar_signals import summarize_calendar_signals
 from backend.connectors.fitindex_ocr import propose_from_image, propose_from_text_heuristic
 from backend.connectors.status import enrich_source_status
 from backend.connectors.takeout import ingest_takeout_bytes
+from backend.drop import MAX_DROP_BYTES, DropError, list_drops, save_drop
 from backend.environment import fetch_environment
 from backend.geo import GeoConsentStore
 from backend.goals import (
@@ -643,6 +644,21 @@ async def api_takeout_zip(file: UploadFile = File(...)) -> dict:
         if result["written"]:
             _sync.record_import("takeout", result["written"], "Takeout ZIP imported")
         return result
+
+
+@app.post("/api/drop")
+async def api_drop(file: UploadFile = File(...)) -> dict:
+    """Generic file drop: store any file locally (size-capped, name sanitised)."""
+    data = await file.read(MAX_DROP_BYTES + 1)  # at most the cap in memory
+    try:
+        return {"ok": True, **save_drop(get_settings().data_dir, file.filename, data)}
+    except DropError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/api/drop")
+def api_drop_list() -> dict:
+    return {"files": list_drops(get_settings().data_dir), "max_bytes": MAX_DROP_BYTES}
 
 
 @app.get("/api/backup/export")
