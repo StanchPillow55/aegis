@@ -320,7 +320,7 @@ backend/
   intake/          NL + image → structured records
   connectors/      fitbit, calendar, fitindex, takeout, weather
   sync/            registry, background loop, staleness
-  memory/          SQLite health DB + vector/evidence index
+  health/          SQLite health records + evidence
   signals/         pluggable providers (wrap scorers; GL1)
   scorers/         front_rack, sleep, diet, workout_prep, overall (compat)
   reasoner/        directive + tool-using chat + dual safety modes

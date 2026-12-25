@@ -73,8 +73,6 @@ install Playwright and set `AEGIS_PLAYWRIGHT=1`.
 - Image reading and rewording of answers need Ollama and are tested with a fake model.
 - Installing the page on an iPhone and access over Tailscale have not been tested.
 - The SQLite files are not encrypted. Use disk encryption.
-- `backend/memory`, `backend/agents`, `council` and `importer` are leftovers from an earlier cloud
-  version. The app does not use them.
 
 ## Documentation
 
