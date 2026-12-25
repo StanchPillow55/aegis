@@ -5,3 +5,6 @@ pydantic-settings
 pytest
 httpx
 pyyaml
+python-multipart
+dateparser
+cryptography

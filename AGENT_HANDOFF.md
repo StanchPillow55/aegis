@@ -1,30 +1,21 @@
-# Agent Handoff Document
+# Handoff
 
-## Current Status
+Start with `CLAUDE.md` (rules), then `docs/PRODUCT_SPEC.md`, `docs/GOAL_GRAPH.md` and
+`docs/CONNECTORS.md`. Slice 0 through GL5 (GL0 was the Goal Graph schema) are finished; do not
+restart them.
 
-- OS migration foundation has been merged into `master`.
-- Provider skeletons have been added.
-- Local LLM fallback now returns an IntakeResult-compatible dictionary shape.
-- Redis workflow trigger has been narrowed so OS migration branches should not be blocked by Redis checks.
+## Known limitations
 
-## Validation Status
+- Google sign-in, Google Health and Calendar are tested against mocks only.
+- Ollama text and `llava` image reading are tested with a fake model.
+- iPhone install and Tailscale access are untested.
+- The browser tests need Playwright, which is not in `requirements.txt`; CI skips them.
+- Strength and mobility signals report logged volume but do not grade it.
 
-Current blocker:
-- `make os-test` failed because `success_criteria.yaml` did not parse with `criteria` as a list.
+## Next implementation order
 
-Required before next wave:
-- `python scripts/validate_success_criteria.py` must pass.
-- `make os-test` must pass.
-
-## Next Recommended Branches
-
-Only start these after `make os-test` passes on `master`:
-
-- `feat/os-memory`: SQLite/Chroma local memory.
-- `feat/os-voice`: faster-whisper and Piper skeletons.
-- `feat/os-tracing`: OpenTelemetry and Jaeger skeleton.
-
-## Rules
-
-- Do not mark success criteria `pass: true` unless the verify command passed and the artifact field is non-null.
-- Missing local services should become skip guards and bucket-list entries, not hard failures.
+1. Run the Google sign-in and sync with a real account and fix what differs from the mocks.
+2. Try the page on an iPhone over Tailscale (GL6).
+3. Decide whether to delete the unused cloud modules (`backend/memory`, `backend/agents`, `council`,
+   `importer`).
+4. Host the two web fonts locally so the page makes no request to Google.

@@ -1,33 +1,20 @@
-# CLAUDE.md — aegis build contract (read this first, every session)
+# aegis: rules for coding agents
 
-## What aegis is
-Voice-first AI copilot. User speaks a daily training/recovery/nutrition update;
-aegis emits ONE evidence-bound daily training directive for functional longevity.
+Aegis is a local-first daily training-decision copilot. `docs/PRODUCT_SPEC.md` says what it must do,
+`docs/GOAL_GRAPH.md` covers the Goal Graph, `docs/CONNECTORS.md` covers data sources and
+`success_criteria.yaml` is the Definition of Done. `AGENT_HANDOFF.md` lists what is open.
 
-## The accountability contract (NON-NEGOTIABLE)
-1. `success_criteria.yaml` is the single source of truth ("Definition of Done").
-2. NEVER mark a module complete until its SC rows are `pass: true` WITH a linked artifact.
-3. Use the agentic loop: Planner/Prompter -> Coder -> Tester -> QA/Validation.
-   - Planner & QA = llm-council (multi-model deliberation, see /council).
-   - Coder & Tester = you (Claude Code), single-model for speed.
-   - QA fails closed: no merge without passing evidence.
-4. Every external call MUST emit a Sentry span. Every LLM call MUST be Phoenix-traced.
+- Set `pass: true` only when the criterion's verify command passes and its artifact is linked.
+- Say which of these you mean: UI present, backend works, works live, tested end to end.
+- Never change goals or tasks silently. Suggestions apply only after approval.
+- Never fake a sign-in, a sync or weather. Label sample data `fixture`.
+- Google Health / Takeout is the main metric source. Fitbit stays a legacy fixture. No scale OAuth.
+- Location and health data never go to a cloud model. No cloud service on the core path.
+- Front-rack, Sleep, Diet and Workout preparation are signals chosen by relevance, not fixed cards.
+- Do not read `data/` or `.env`. Do not modify the remote `legacy-aegis` branch.
 
-## Mandatory tooling per module (sponsor track requirements)
-- Redis: use redis/agent-skills; vector/memory/context retrieval, NOT plain caching.
-- Anthropic: Claude does extraction + directive composition.
-- Fetch AI: orchestrator must be REGISTERED and discoverable via ASI:One.
-- Band: agent-to-agent messages flow over Band bus.
-- Deepgram: voice is the only primary input (STT + TTS). Text is fallback only.
-- Arize/Phoenix: ship a before/after grounding eval that shows measurable improvement.
-- Sentry: traces + error capture on all hops.
-- Browserbase/Stagehand: WOD importer + UI e2e tests.
-- Simular/Sai: drives the demo loop; remember the mandatory social post.
+Check a change with `make os-test`, `python3 scripts/validate_product_docs.py` and
+`node --check frontend/app.js`.
 
-## Cost discipline ($30 Claude credits + free Gemini)
-- Inner-loop coding: Claude (Sonnet tier).
-- Council members default to Gemini Flash (free) + Claude Haiku; Chairman = Claude Sonnet.
-- Reserve Claude Opus / full council ONLY for major gates (plan approval, final QA).
-
-## Repo map
-backend/{intake,memory,scorers,agents,reasoner,obs} importer/ frontend/ evals/ tests/ council/
+Code: `backend/main.py` (API), `backend/{connectors,sync,health}` (data), `backend/{signals,scorers,reasoner}`
+(directive), `backend/{goals,alerts,charts,chat,tools}` (features), `frontend/` (static page).

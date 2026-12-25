@@ -1,8 +1,39 @@
+# Health data, databases, backups: never commit
+data/*
+!data/.gitkeep
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+aegis-backup*.zip
+takeout*.zip
+
+# Secrets
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+private_keys.json
+credentials*.json
+client_secret*.json
+service-account*.json
+token*.json
+
+# Python / Node / tools
 __pycache__/
 *.pyc
-node_modules/
+.pytest_cache/
 .venv/
+venv/
+node_modules/
 dist/
 .phoenix/
+.claude/worktrees/
+.DS_Store
 *.log
+
+# Local copy of the old prototype branch
+legacy-aegis/
