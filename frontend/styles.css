@@ -7,8 +7,8 @@
   --signal: #c45c26;
   --line: rgba(26, 36, 33, 0.12);
   --shadow: 0 24px 60px rgba(15, 61, 50, 0.12);
-  --font-display: "Fraunces", Georgia, serif;
-  --font-body: "Manrope", "Segoe UI", sans-serif;
+  --font-display: Georgia, serif;
+  --font-body: system-ui, "Segoe UI", sans-serif;
 }
 
 * { box-sizing: border-box; }
