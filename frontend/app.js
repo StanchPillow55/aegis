@@ -1679,6 +1679,89 @@ document.getElementById("takeout-upload-btn").addEventListener("click", async ()
   }
 });
 
+let dropLimit = null; // bytes; the server says how much
+
+function fmtBytes(n) {
+  if (n < 1024) return `${n} bytes`;
+  const [size, unit] = n < 1024 * 1024 ? [n / 1024, "KB"] : [n / (1024 * 1024), "MB"];
+  return `${Number(size.toFixed(1))} ${unit}`;
+}
+
+function showDropHint(text, isError = false) {
+  const hint = document.getElementById("drop-hint");
+  hint.textContent = text;
+  hint.classList.toggle("is-error", isError);
+}
+
+async function refreshDrops() {
+  const list = document.getElementById("drop-list");
+  const row = (name, detail) => {
+    const li = document.createElement("li");
+    const small = document.createElement("span");
+    small.className = "muted";
+    small.textContent = detail;
+    li.append(name, small); // text only: a file name is never treated as HTML
+    return li;
+  };
+  try {
+    const res = await fetch("/api/drop");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.status);
+    dropLimit = data.max_bytes;
+    document.getElementById("drop-limit").textContent = `Up to ${fmtBytes(dropLimit)} per file.`;
+    list.replaceChildren(
+      ...data.files.map((f) => row(f.name, `${fmtBytes(f.bytes)} · ${fmtTime(f.dropped_at)}`))
+    );
+    if (!data.files.length) list.append(row("Nothing saved yet.", ""));
+  } catch (err) {
+    list.replaceChildren(row("The list could not be loaded.", err.message));
+  }
+}
+
+document.getElementById("drop-btn").addEventListener("click", async () => {
+  const button = document.getElementById("drop-btn");
+  const fileInput = document.getElementById("drop-file");
+  const file = fileInput.files?.[0];
+  if (!file) {
+    showDropHint("Choose a file first.", true);
+    return;
+  }
+  const tooLarge = () =>
+    showDropHint(`Not saved: ${file.name} is larger than the limit of ${fmtBytes(dropLimit)}.`, true);
+  if (dropLimit && file.size > dropLimit) {
+    tooLarge();
+    return;
+  }
+  const fd = new FormData();
+  fd.append("file", file);
+  button.disabled = fileInput.disabled = true;
+  showDropHint(`Saving ${file.name}…`);
+  let res;
+  try {
+    res = await fetch("/api/drop", { method: "POST", body: fd });
+    const data = await res.json().catch(() => ({ detail: `the server answered with error ${res.status}` }));
+    if (res.status === 413 && dropLimit) {
+      tooLarge();
+      return;
+    }
+    if (!res.ok) throw new Error(data.detail || res.status);
+    showDropHint(
+      data.name === file.name
+        ? `Saved ${data.name}.`
+        : `Saved as ${data.name}. The name "${file.name}" was changed to one that is safe on every computer.`
+    );
+    fileInput.value = "";
+  } catch (err) {
+    showDropHint(
+      res ? `Not saved: ${err.message}` : "No answer from the server. Look in the list below before you try again.",
+      true
+    );
+  } finally {
+    button.disabled = fileInput.disabled = false;
+    await refreshDrops();
+  }
+});
+
 document.getElementById("manual-btn").addEventListener("click", async () => {
   const hint = document.getElementById("manual-hint");
   const metric = document.getElementById("manual-metric").value.trim();
@@ -1723,6 +1806,7 @@ document.getElementById("backup-file")?.addEventListener("change", async () => {
 refreshDashboard();
 refreshGoalsUi();
 restoreChatSession();
+refreshDrops();
 
 async function refreshGeoStatus() {
   const el = document.getElementById("geo-status");
