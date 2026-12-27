@@ -156,3 +156,73 @@ def test_s8_goal_graph_section12_browser_path(live_server):
         assert len(page.locator("#thread-log").inner_text()) > 10
 
         browser.close()
+
+
+def test_file_drop_in_a_browser(live_server, tmp_path_factory):
+    """Save a file, see it listed, and see why a bad one was refused (made-up files)."""
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(live_server + "/", wait_until="networkidle")
+        hint, rows = page.locator("#drop-hint"), page.locator("#drop-list li")
+        folder = next(tmp_path_factory.getbasetemp().glob("s8-data*")) / "drops"
+        expect(rows).to_have_text(["Nothing saved yet."])
+        expect(page.locator("#drop-limit")).to_have_text("Up to 10 MB per file.")
+
+        def drop(name, data):
+            page.set_input_files("#drop-file", {"name": name, "mimeType": "text/plain", "buffer": data})
+            page.click("#drop-btn")
+
+        page.click("#drop-btn")
+        expect(hint).to_have_text("Choose a file first.")
+        drop("notes.txt", b"made up")
+        expect(hint).to_have_text("Saved notes.txt.")
+        expect(hint).not_to_have_class("hint is-error")
+        expect(rows).to_have_count(1)
+        expect(rows.first).to_contain_text("notes.txt7 bytes")
+        expect(page.locator("#drop-file")).to_have_value("")
+
+        drop("my notes.txt", b"x")
+        expect(hint).to_contain_text("Saved as my_notes.txt.")
+        expect(rows).to_have_count(2)
+
+        # Two quick clicks keep one copy.
+        page.set_input_files("#drop-file", {"name": "twice.txt", "mimeType": "text/plain", "buffer": b"x"})
+        page.evaluate("() => { const b = document.getElementById('drop-btn'); b.click(); b.click(); }")
+        expect(hint).to_have_text("Saved twice.txt.")
+        expect(rows).to_have_count(3)
+        assert len(list(folder.iterdir())) == 3
+
+        # A file put in the folder by hand can have any name: it is shown as text.
+        (folder / "<b>by hand.txt").write_bytes(b"x")
+        page.reload(wait_until="networkidle")
+        expect(rows).to_have_count(4)
+        expect(rows.first).to_contain_text("<b>by hand.txt")
+        expect(page.locator("#drop-list b")).to_have_count(0)
+
+        for name, data, why in (
+            ("big.bin", b"0" * (10 * 1024 * 1024 + 1), "big.bin is larger than the limit of 10 MB."),
+            ("???.txt", b"x", "Rename the file and try again."),
+            ("empty.txt", b"", "Empty upload"),
+        ):
+            drop(name, data)
+            expect(hint).to_contain_text("Not saved: ")
+            expect(hint).to_contain_text(why)
+            expect(hint).to_have_class("hint is-error")
+            expect(rows).to_have_count(4)
+
+        # No answer: the page does not claim to know, and the list still shows the truth.
+        def lose_the_answer(route):
+            if route.request.method != "POST":
+                return route.continue_()
+            route.fetch()
+            route.abort()
+
+        page.route("**/api/drop", lose_the_answer)
+        drop("answer-lost.txt", b"x")
+        expect(hint).to_contain_text("No answer from the server.")
+        expect(rows).to_have_count(5)
+        browser.close()

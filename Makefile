@@ -12,7 +12,7 @@ os-model-info:
 	@echo "  status: open-source foundation"
 
 os-test:
-	python3 -m compileall backend importer tests scripts
+	python3 -m compileall backend tests scripts
 	python3 scripts/check_file_sanity.py
 	python3 scripts/validate_success_criteria.py
 	python3 -m pytest tests/ -q

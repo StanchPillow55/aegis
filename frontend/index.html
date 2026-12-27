@@ -6,9 +6,6 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <meta name="theme-color" content="#0f3d32" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
   <title>aegis</title>
 </head>
@@ -380,6 +377,18 @@
           <h4>Import provenance</h4>
           <pre id="takeout-summary-body" class="import-summary"></pre>
         </div>
+      </div>
+      <div id="drop">
+        <h3>File drop</h3>
+        <p class="hint">Keeps a copy of any file on the computer that runs aegis. Nothing in it is read or run. <span id="drop-limit"></span></p>
+        <label class="sr-only" for="drop-file">File to keep</label>
+        <input type="file" id="drop-file" />
+        <div class="hitl-actions">
+          <button type="button" id="drop-btn" class="ghost">Save file</button>
+        </div>
+        <p id="drop-hint" class="hint" role="status"></p>
+        <h4 class="drop-heading">Saved files</h4>
+        <ul id="drop-list" class="source-list drop-list"></ul>
       </div>
       <div>
         <h3>Add log (manual metric)</h3>

@@ -16,6 +16,3 @@ restart them.
 
 1. Run the Google sign-in and sync with a real account and fix what differs from the mocks.
 2. Try the page on an iPhone over Tailscale (GL6).
-3. Decide whether to delete the unused cloud modules (`backend/memory`, `backend/agents`, `council`,
-   `importer`).
-4. Host the two web fonts locally so the page makes no request to Google.

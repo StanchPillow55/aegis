@@ -110,7 +110,7 @@ Dashboard and directive surfaces select signals from:
 | Installable page (PWA) | Files served; install not tried on a device |
 | Dictation and spoken directive | Browser features; not tested |
 | Fitbit | Legacy fixture only |
-| Generic file drop (6.5) | Not built; each import has its own upload |
+| Generic file drop (6.5) | Settings & imports: choose a file, see what is saved, see why one was refused. `POST /api/drop` stores any file up to 10 MiB in DATA_DIR/drops; no parsing, no download or delete; tested |
 
 ---
 
@@ -320,7 +320,7 @@ backend/
   intake/          NL + image → structured records
   connectors/      fitbit, calendar, fitindex, takeout, weather
   sync/            registry, background loop, staleness
-  memory/          SQLite health DB + vector/evidence index
+  health/          SQLite health records + evidence
   signals/         pluggable providers (wrap scorers; GL1)
   scorers/         front_rack, sleep, diet, workout_prep, overall (compat)
   reasoner/        directive + tool-using chat + dual safety modes

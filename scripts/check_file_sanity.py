@@ -9,7 +9,6 @@ HIDDEN_CHARS = ["\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\ufeff"]
 
 PATTERNS = [
     "backend/**/*.py",
-    "importer/**/*.py",
     "tests/**/*.py",
     "scripts/**/*.py",
     "docs/**/*.md",

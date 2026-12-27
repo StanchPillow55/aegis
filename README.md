@@ -59,8 +59,10 @@ install Playwright and set `AEGIS_PLAYWRIGHT=1`.
 - Google tokens are encrypted on disk and left out of backups.
 - Location is off by default. When on, it is rounded to about 1 km, sent to Open-Meteo for weather,
   and not stored.
-- Outside requests the app can make: Google (only after you sign in), Open-Meteo, and Google Fonts
-  from the web page. Browser dictation may send audio to the browser's maker.
+- Outside requests the app can make: Google (only after you sign in) and Open-Meteo. The web page
+  loads nothing from other hosts and uses fonts already on your device. FastAPI's own API pages,
+  `/docs` and `/redoc`, do load files from other hosts, and `/redoc` uses Google Fonts. Browser
+  dictation may send audio to the browser's maker.
 
 ## Limits
 
@@ -71,8 +73,6 @@ install Playwright and set `AEGIS_PLAYWRIGHT=1`.
 - Image reading and rewording of answers need Ollama and are tested with a fake model.
 - Installing the page on an iPhone and access over Tailscale have not been tested.
 - The SQLite files are not encrypted. Use disk encryption.
-- `backend/memory`, `backend/agents`, `council` and `importer` are leftovers from an earlier cloud
-  version. The app does not use them.
 
 ## Documentation
 
